@@ -7,15 +7,16 @@ use crate::errors::{ClientConfigError, HttpApiError, LinkedInError, UrlError};
 use crate::models::identifiers::ProfileId;
 use log::debug;
 use rand::Rng;
+use reqwest::blocking::Client;
 use serde::Serialize;
 use std::fmt;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::path::PathBuf;
-use std::sync::Mutex;
-use tokio::sync::{Semaphore, SemaphorePermit};
-use tokio::time::{Duration, Instant, sleep_until};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 use url::Url;
-use wreq::Client;
 
 pub mod account;
 pub mod connections;
@@ -26,38 +27,42 @@ pub mod search;
 
 const DEFAULT_EVASION_RANGE_IN_SECONDS: RangeInclusive<f64> = 1.0..=3.0;
 
-/// Invariant: The time calculation logic (next_allowed_request) assumes
-/// that only one task computes and advances the time cursor at a time.
-/// Capacity MUST remain 1.
-const MAX_CONCURRENT_REQUESTS: usize = 1;
-
 /// Handles request spacing and concurrency to avoid LinkedIn anti-bot detection.
 ///
-/// Guarantees that requests execute with a randomized delay within `delay_range`
-/// and that at most one request is in-flight on the network at any time.
+/// Guarantees that requests execute synchronously with a randomized delay within
+/// `delay_range` and that at most one request is in-flight on the network at any time.
 pub struct EvasionThrottler {
     /// Ensures that only one HTTP request travels on the wire at a time
-    transport_lock: Semaphore,
+    transport_lock: Mutex<()>,
     /// Shared clock to reserve the next slot (ultra-short critical section)
     timeline_cursor: Mutex<Instant>,
     delay_range: Option<RangeInclusive<f64>>,
+    #[cfg(test)]
+    closed: AtomicBool,
 }
 
 impl EvasionThrottler {
     /// Creates a new throttler with the optional evasion delay range in seconds.
     pub fn new(delay_range: Option<RangeInclusive<f64>>) -> Self {
         Self {
-            transport_lock: Semaphore::new(MAX_CONCURRENT_REQUESTS),
+            transport_lock: Mutex::new(()),
             timeline_cursor: Mutex::new(Instant::now()),
             delay_range,
+            #[cfg(test)]
+            closed: AtomicBool::new(false),
         }
     }
 
-    /// Waits for the next start slot. Call this only while holding the transport permit.
+    #[cfg(test)]
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits for the next start slot. Call this only while holding the transport lock.
     ///
     /// The clock is advanced when the request can actually start, not when it joins
     /// the queue. Otherwise a slow response consumes the queued requests' delays.
-    pub async fn wait_evasion_delay(&self) -> Result<(), LinkedInError> {
+    pub fn wait_evasion_delay(&self) -> Result<(), LinkedInError> {
         if let Some(range) = &self.delay_range {
             let scheduled_time = {
                 // Safe poisoning handling: retrieve data even in case of poison
@@ -83,29 +88,40 @@ impl EvasionThrottler {
                     .checked_add(delay)
                     .ok_or_else(|| invalid_delay(range))?;
                 base_time
-            }; // Release the clock mutex before sleeping; the transport permit
+            }; // Release the clock mutex before sleeping; the transport lock
             // still prevents another queued request from reserving an early slot.
 
-            sleep_until(scheduled_time).await;
+            // Synchronous sleep replaces tokio::time::sleep_until; in PyO3 bindings,
+            // callers detach from the GIL before entering network/throttled code.
+            let remaining = scheduled_time.saturating_duration_since(Instant::now());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
         }
 
         Ok(())
     }
 
-    /// Acquires FIFO mutual exclusion on HTTP transport, before waiting for a start slot.
-    pub async fn acquire_transport(&self) -> Result<SemaphorePermit<'_>, LinkedInError> {
-        self.transport_lock
-            .acquire()
-            .await
-            .map_err(|_| LinkedInError::Api("Throttler transport semaphore was closed".into()))
+    /// Acquires mutual exclusion on synchronous HTTP transport before waiting for a start slot.
+    pub fn acquire_transport(&self) -> Result<MutexGuard<'_, ()>, LinkedInError> {
+        #[cfg(test)]
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(LinkedInError::Api(
+                "Throttler transport lock was closed".into(),
+            ));
+        }
+        Ok(self
+            .transport_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
-    /// Acquires and spaces one request, returning a permit to keep until its body is read.
-    pub async fn acquire_request(&self) -> Result<SemaphorePermit<'_>, LinkedInError> {
-        // Keeping the permit across the wait couples scheduling to real transport
-        // availability. Cancellation drops the permit, allowing the queue to progress.
-        let permit = self.acquire_transport().await?;
-        self.wait_evasion_delay().await?;
+    /// Acquires and spaces one request, returning a guard to keep until its body is read.
+    pub fn acquire_request(&self) -> Result<MutexGuard<'_, ()>, LinkedInError> {
+        // Keeping the mutex guard across the wait couples scheduling to real transport
+        // availability. Dropping the guard on error or completion releases the lock.
+        let permit = self.acquire_transport()?;
+        self.wait_evasion_delay()?;
         Ok(permit)
     }
 }
@@ -307,8 +323,10 @@ impl ClientConfig {
 pub struct Linkedin {
     pub(crate) client: Client,
     pub(crate) config: ClientConfig,
-    // Tokio's OnceCell is used for async instead of standard OnceLock
-    pub(crate) profile_urn: tokio::sync::OnceCell<ProfileId>,
+    // Standard OnceLock paired with a Mutex ensures single-flight lazy URN lookup
+    // while keeping failed initialization retryable on stable Rust.
+    pub(crate) profile_urn: OnceLock<ProfileId>,
+    pub(crate) profile_urn_lock: Mutex<()>,
     pub(crate) throttler: EvasionThrottler,
 }
 
@@ -340,7 +358,8 @@ impl Linkedin {
             client: crate::client::new_client(&config)?,
             throttler: EvasionThrottler::new(config.evasion_delay.clone()),
             config,
-            profile_urn: tokio::sync::OnceCell::new(),
+            profile_urn: OnceLock::new(),
+            profile_urn_lock: Mutex::new(()),
         })
     }
 
@@ -355,14 +374,26 @@ impl Linkedin {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the profile request fails or cannot be parsed.
-    pub async fn get_or_fetch_urn(&self) -> Result<&ProfileId, LinkedInError> {
-        self.profile_urn
-            .get_or_try_init(|| async {
-                debug!("Your own URN is not present. Fetching it.");
-                let profile = self.account().get_my_profile().await?;
-                Ok(profile.profile_urn)
-            })
-            .await
+    pub fn get_or_fetch_urn(&self) -> Result<&ProfileId, LinkedInError> {
+        if let Some(urn) = self.profile_urn.get() {
+            return Ok(urn);
+        }
+
+        let _guard = self
+            .profile_urn_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(urn) = self.profile_urn.get() {
+            return Ok(urn);
+        }
+
+        debug!("Your own URN is not present. Fetching it.");
+        let profile = self.account().get_my_profile()?;
+        let _ = self.profile_urn.set(profile.profile_urn);
+        Ok(self
+            .profile_urn
+            .get()
+            .expect("profile_urn must be initialized right after set"))
     }
 
     /// Returns a sub-client for account-related operations (profile info, view stats).
@@ -401,18 +432,18 @@ impl Linkedin {
         }
     }
 
-    async fn execute_request(
+    fn execute_request(
         &self,
-        request: wreq::RequestBuilder,
+        request: reqwest::blocking::RequestBuilder,
     ) -> Result<ApiResponse, LinkedInError> {
-        // The permit covers both spacing and response streaming. Reserving a slot
-        // before taking the permit would allow queued requests to depart in a burst.
-        let _transport_permit = self.throttler.acquire_request().await?;
+        // The guard covers both spacing and response reading. Reserving a slot
+        // before taking the lock would allow queued requests to depart in a burst.
+        let _transport_permit = self.throttler.acquire_request()?;
         let started = Instant::now();
 
-        let response = request.send().await?;
+        let response = request.send()?;
         let status = response.status();
-        let bytes = response.bytes().await?;
+        let bytes = response.bytes()?;
 
         // Status, duration and byte counts are useful diagnostics without exposing
         // cookies, query filters, invitation secrets, or message contents.
@@ -455,7 +486,7 @@ impl Linkedin {
         Ok(())
     }
 
-    pub(crate) async fn _fetch<T: Serialize + ?Sized>(
+    pub(crate) fn _fetch<T: Serialize + ?Sized>(
         &self,
         uri: &str,
         params: Option<&T>,
@@ -469,10 +500,10 @@ impl Linkedin {
         log_request("GET", 0);
 
         let request = self.client.get(url_str);
-        self.execute_request(request).await
+        self.execute_request(request)
     }
 
-    pub(crate) async fn _post<B: Serialize + ?Sized, P: Serialize + ?Sized>(
+    pub(crate) fn _post<B: Serialize + ?Sized, P: Serialize + ?Sized>(
         &self,
         uri: &str,
         body: Option<&B>,
@@ -495,16 +526,16 @@ impl Linkedin {
             log_request("POST", json_bytes.len());
 
             request = request
-                .header(wreq::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(json_bytes);
         } else {
             log_request("POST", 0);
         }
 
-        self.execute_request(request).await
+        self.execute_request(request)
     }
 
-    pub(crate) async fn _post_raw<P: Serialize + ?Sized>(
+    pub(crate) fn _post_raw<P: Serialize + ?Sized>(
         &self,
         uri: &str,
         raw_body: String,
@@ -523,10 +554,10 @@ impl Linkedin {
         let request = self
             .client
             .post(url_str)
-            .header(wreq::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(raw_body);
 
-        self.execute_request(request).await
+        self.execute_request(request)
     }
 }
 
@@ -537,7 +568,7 @@ fn log_request(method: &'static str, body_bytes: usize) {
 }
 
 pub(crate) struct ApiResponse {
-    pub status: wreq::StatusCode,
+    pub status: reqwest::StatusCode,
     pub bytes: bytes::Bytes,
 }
 
@@ -661,81 +692,46 @@ mod regression_tests {
     use super::*;
     use std::sync::Arc;
 
-    #[tokio::test(start_paused = true)]
-    async fn slow_transport_does_not_consume_queued_request_spacing() {
-        let throttler = Arc::new(EvasionThrottler::new(Some(1.0..=1.0)));
-        let first = throttler.acquire_request().await.unwrap();
+    #[test]
+    fn slow_transport_does_not_consume_queued_request_spacing() {
+        let throttler = Arc::new(EvasionThrottler::new(Some(0.05..=0.05)));
+        let first = throttler.acquire_request().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
         let mut queued = Vec::new();
         for _ in 0..2 {
             let throttler = throttler.clone();
-            queued.push(tokio::spawn(async move {
-                let _permit = throttler.acquire_request().await.unwrap();
+            let tx = tx.clone();
+            queued.push(std::thread::spawn(move || {
+                tx.send(()).unwrap();
+                let _permit = throttler.acquire_request().unwrap();
                 Instant::now()
             }));
         }
+        rx.recv().unwrap();
+        rx.recv().unwrap();
         // Simulate a response taking longer than both previously reserved slots.
-        // Paused Tokio time makes the regression deterministic and instantaneous.
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        std::thread::sleep(Duration::from_millis(150));
         drop(first);
-        let second = queued.remove(0).await.unwrap();
-        let third = queued.remove(0).await.unwrap();
-        assert_eq!(third.duration_since(second), Duration::from_secs(1));
+        let second = queued.remove(0).join().unwrap();
+        let third = queued.remove(0).join().unwrap();
+        let gap = if third >= second {
+            third.duration_since(second)
+        } else {
+            second.duration_since(third)
+        };
+        assert!(gap >= Duration::from_millis(40), "unexpected gap: {gap:?}");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn cancelling_a_waiting_request_preserves_fifo_and_releases_the_queue() {
-        let throttler = Arc::new(EvasionThrottler::new(Some(1.0..=1.0)));
-        let first = throttler.acquire_request().await.unwrap();
-        let cancelled = {
-            let t = throttler.clone();
-            tokio::spawn(async move {
-                let _permit = t.acquire_request().await.unwrap();
-            })
-        };
-        tokio::task::yield_now().await;
-        let next = {
-            let t = throttler.clone();
-            tokio::spawn(async move {
-                let _permit = t.acquire_request().await.unwrap();
-                Instant::now()
-            })
-        };
-        cancelled.abort();
-        assert!(cancelled.await.unwrap_err().is_cancelled());
-        drop(first);
-        next.await.unwrap();
-        assert_eq!(throttler.transport_lock.available_permits(), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn cancelling_during_spacing_releases_the_transport_permit() {
-        let throttler = Arc::new(EvasionThrottler::new(Some(1.0..=1.0)));
-        drop(throttler.acquire_request().await.unwrap());
-        let waiting = {
-            let t = throttler.clone();
-            tokio::spawn(async move {
-                let _permit = t.acquire_request().await.unwrap();
-            })
-        };
-        tokio::task::yield_now().await;
-        assert_eq!(throttler.transport_lock.available_permits(), 0);
-        waiting.abort();
-        assert!(waiting.await.unwrap_err().is_cancelled());
-        assert_eq!(throttler.transport_lock.available_permits(), 1);
-        drop(throttler.acquire_request().await.unwrap());
-    }
-
-    #[tokio::test]
-    async fn directly_constructed_invalid_throttler_returns_error_instead_of_panicking() {
+    #[test]
+    fn directly_constructed_invalid_throttler_returns_error_instead_of_panicking() {
         for range in [f64::NAN..=1.0, -1.0..=2.0, 2.0..=1.0, f64::MAX..=f64::MAX] {
             let throttler = EvasionThrottler::new(Some(range));
             assert!(matches!(
-                throttler.acquire_request().await,
+                throttler.acquire_request(),
                 Err(LinkedInError::Config(_))
             ));
-            // Returning an error must also return the transport permit to the pool.
-            assert_eq!(throttler.transport_lock.available_permits(), 1);
+            // Returning an error must also release the transport lock.
+            assert!(throttler.transport_lock.try_lock().is_ok());
         }
     }
 
@@ -769,19 +765,20 @@ mod regression_tests {
         fn flush(&self) {}
     }
 
-    #[tokio::test]
-    async fn request_logs_never_include_queries_or_serialized_payloads() {
+    #[test]
+    fn request_logs_never_include_queries_or_serialized_payloads() {
         log::set_logger(&LOGS).unwrap();
         log::set_max_level(log::LevelFilter::Debug);
         let client = Linkedin {
             client: Client::builder().build().unwrap(),
             config: ClientConfig::new(Browser::Firefox),
-            profile_urn: tokio::sync::OnceCell::new(),
+            profile_urn: OnceLock::new(),
+            profile_urn_lock: Mutex::new(()),
             throttler: EvasionThrottler::new(None),
         };
         // Close the transport before executing: real request-building and logging
         // run, but no request can ever reach the network or use browser cookies.
-        client.throttler.transport_lock.close();
+        client.throttler.close();
         let payload = serde_json::json!({"message": "PRIVATE_MESSAGE_SENTINEL", "invitationSharedSecret": "SECRET_SENTINEL"});
         assert!(
             client
@@ -791,7 +788,6 @@ mod regression_tests {
                     None,
                     RequestType::ApiRequest
                 )
-                .await
                 .is_err()
         );
         assert!(
@@ -802,13 +798,11 @@ mod regression_tests {
                     None,
                     RequestType::ApiRequest
                 )
-                .await
                 .is_err()
         );
         assert!(
             client
                 ._fetch::<()>("/test?filter=QUERY_SENTINEL", None, RequestType::ApiRequest)
-                .await
                 .is_err()
         );
         let output = LOGS.0.lock().unwrap().join("\n");

@@ -23,7 +23,7 @@ impl SearchClient<'_> {
     /// Cards without profile data and profiles excluded by visibility are skipped.
     /// Malformed responses and pagination failures return `LinkedInError::Search`.
     /// Safety guards never return silently partial results.
-    pub async fn search_people(
+    pub fn search_people(
         &self,
         builder: &SearchPeopleBuilder,
     ) -> Result<Vec<People>, LinkedInError> {
@@ -49,8 +49,7 @@ impl SearchClient<'_> {
 
             let response = self
                 .0
-                ._fetch::<()>(&uri, None, RequestType::ApiRequest)
-                .await?
+                ._fetch::<()>(&uri, None, RequestType::ApiRequest)?
                 .verify_success("Failed to perform search")?;
             debug!("Search request was successful");
 

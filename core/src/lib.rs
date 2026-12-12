@@ -5,7 +5,7 @@
 //! ## Key Features
 //!
 //! - **Automatic Cookie Extraction**: Extracts session cookies (`li_at` and `JSESSIONID`) directly from local browser databases (Firefox, Chrome, Safari, Edge, Brave, Chromium) via the `rookie` engine, or manually via Netscape file or explicit values.
-//! - **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with an atomic timeline reservation and FIFO serialized transport.
+//! - **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with an atomic timeline reservation and serialized transport.
 //! - **Strongly Typed Identifiers**: Strongly validated URN and ID types ([`models::identifiers::ProfileId`], [`models::identifiers::VanityName`], [`models::identifiers::InvitationId`], [`models::identifiers::ConversationId`]) preventing runtime malformed request errors.
 //! - **Modular Namespaced API**:
 //!   - [`account`](api::Linkedin::account): Access current authenticated user profile and 90-day views.
@@ -20,8 +20,7 @@
 //! ```no_run
 //! use leankedin_park::prelude::*;
 //!
-//! #[tokio::main]
-//! async fn main() -> Result<(), LinkedInError> {
+//! fn main() -> Result<(), LinkedInError> {
 //!     // Initialize configuration with Firefox cookies and human-like request jitter
 //!     let config = ClientConfig::new(Browser::Firefox)
 //!         .with_evasion_delay_in_seconds(1.0..=3.0)?;
@@ -29,7 +28,7 @@
 //!     let client = Linkedin::with_config(config)?;
 //!
 //!     // Fetch profile views over the last 90 days
-//!     let views = client.account().get_current_profile_views_last_90_days().await?;
+//!     let views = client.account().get_current_profile_views_last_90_days()?;
 //!     println!("Profile views: {} ({})", views.num_views, views.time_frame);
 //!
 //!     Ok(())

@@ -11,7 +11,7 @@ mod enums {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     pub enum Browser {
         Chrome,
-        // Also used for HTTP emulation when cookies are supplied explicitly.
+        // Default browser profile when cookie extraction is configured without an explicit browser.
         #[default]
         Firefox,
         Edge,
@@ -101,8 +101,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::LazyLock;
-use tokio::runtime::{Builder, Runtime};
 
 use ::leankedin_park::errors as core_errors;
 
@@ -132,13 +130,6 @@ use ::leankedin_park::models::search::{
 use ::leankedin_park::{
     Browser as CoreBrowser, ClientConfig as CoreClientConfig, Linkedin as CoreLinkedin,
 };
-
-static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
-    Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("Failed to initialize global Tokio runtime")
-});
 
 pyo3::create_exception!(leankedin_park, LinkedInAPIError, PyException);
 
@@ -234,7 +225,7 @@ impl ClientConfig {
     ///
     /// Args:
     ///     browser (Browser, optional): Browser used for automatic cookie
-    ///     extraction and HTTP emulation. Defaults to Firefox.
+    ///     extraction. Defaults to Firefox.
     ///
     /// Returns:
     ///     ClientConfig: A new instance of the client configuration.
@@ -255,7 +246,7 @@ impl ClientConfig {
 
     /// Creates a configuration from LinkedIn's mandatory authentication cookies.
     /// The browser argument is intentionally omitted because no browser profile
-    /// is read. Firefox is used internally for HTTP emulation.
+    /// is read.
     #[staticmethod]
     #[pyo3(signature = (li_at, jsessionid))]
     pub fn from_cookies(li_at: &str, jsessionid: &str) -> Self {
@@ -267,7 +258,7 @@ impl ClientConfig {
 
     /// Creates a configuration from a Netscape-format cookies file.
     ///
-    /// No browser profile is read. Firefox is used internally for HTTP emulation.
+    /// No browser profile is read.
     #[staticmethod]
     #[pyo3(signature = (path))]
     pub fn from_cookies_file(path: PathBuf) -> Self {
@@ -1622,11 +1613,12 @@ impl Linkedin {
     ///     ClientConfigError: If configuration is invalid.
     #[staticmethod]
     #[pyo3(signature = (browser))]
-    pub fn new(browser: Browser) -> PyLnResult<Self> {
-        LazyLock::force(&RUNTIME);
-        Ok(Self {
-            inner: Some(CoreLinkedin::new(browser.into())?),
-        })
+    pub fn new(py: Python<'_>, browser: Browser) -> PyLnResult<Self> {
+        let core_browser: CoreBrowser = browser.into();
+        // Detaching the GIL prevents reqwest::blocking's internal runtime thread
+        // from deadlocking against pyo3_log during startup trace logging.
+        let inner = py.detach(|| CoreLinkedin::new(core_browser))?;
+        Ok(Self { inner: Some(inner) })
     }
 
     /// Retrieves the authenticated user's URN ID, fetching it lazily from the API if not already cached.
@@ -1639,10 +1631,8 @@ impl Linkedin {
     #[pyo3(signature = ())]
     pub fn get_or_fetch_urn(&self, py: Python<'_>) -> PyLnResult<String> {
         let client = self.client()?;
-        Ok(py
-            .detach(|| RUNTIME.block_on(client.get_or_fetch_urn()))?
-            .as_str()
-            .to_owned())
+        // Release the GIL while performing synchronous HTTP I/O and throttling delays.
+        Ok(py.detach(|| client.get_or_fetch_urn())?.as_str().to_owned())
     }
 
     /// Initializes a new LinkedIn client with a customized [`ClientConfig`].
@@ -1657,10 +1647,11 @@ impl Linkedin {
     ///     LinkedInAPIError: In case of a configuration or session error.
     #[staticmethod]
     #[pyo3(signature = (config))]
-    pub fn with_config(config: &ClientConfig) -> PyLnResult<Self> {
-        LazyLock::force(&RUNTIME);
-
-        let inner = CoreLinkedin::with_config(config.inner.clone())?;
+    pub fn with_config(py: Python<'_>, config: &ClientConfig) -> PyLnResult<Self> {
+        let core_config = config.inner.clone();
+        // Detaching the GIL prevents reqwest::blocking's internal runtime thread
+        // from deadlocking against pyo3_log during startup trace logging.
+        let inner = py.detach(|| CoreLinkedin::with_config(core_config))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -1674,7 +1665,7 @@ impl Linkedin {
     #[pyo3(signature = ())]
     pub fn get_my_profile(&self, py: Python<'_>) -> PyLnResult<LinkedInProfileData> {
         let client = self.client()?;
-        let profile = py.detach(|| RUNTIME.block_on(client.account().get_my_profile()))?;
+        let profile = py.detach(|| client.account().get_my_profile())?;
         Ok(profile.into())
     }
 
@@ -1691,9 +1682,7 @@ impl Linkedin {
         py: Python<'_>,
     ) -> PyLnResult<ProfileViews> {
         let client = self.client()?;
-        let views = py.detach(|| {
-            RUNTIME.block_on(client.account().get_current_profile_views_last_90_days())
-        })?;
+        let views = py.detach(|| client.account().get_current_profile_views_last_90_days())?;
         Ok(views.into())
     }
 
@@ -1716,8 +1705,7 @@ impl Linkedin {
         limit: u32,
     ) -> PyLnResult<Vec<InvitationData>> {
         let client = self.client()?;
-        let invs =
-            py.detach(|| RUNTIME.block_on(client.connections().get_invitations(offset, limit)))?;
+        let invs = py.detach(|| client.connections().get_invitations(offset, limit))?;
         Ok(invs.into_iter().map(Into::into).collect())
     }
 
@@ -1742,11 +1730,9 @@ impl Linkedin {
         let client = self.client()?;
         let invitation_id = InvitationId::try_from(urn)?;
         py.detach(|| {
-            RUNTIME.block_on(client.connections().reply_invitation(
-                &invitation_id,
-                secret,
-                action.into(),
-            ))
+            client
+                .connections()
+                .reply_invitation(&invitation_id, secret, action.into())
         })?;
         Ok(())
     }
@@ -1794,7 +1780,7 @@ impl Linkedin {
                 .build(),
         };
 
-        py.detach(|| RUNTIME.block_on(client.connections().send_connection_request(&req)))?;
+        py.detach(|| client.connections().send_connection_request(&req))?;
         Ok(())
     }
 
@@ -1810,7 +1796,7 @@ impl Linkedin {
     pub fn remove_connection(&self, py: Python<'_>, vanity_name: &str) -> PyLnResult<()> {
         let client = self.client()?;
         let target = vanity_name.as_vanity_str()?;
-        py.detach(|| RUNTIME.block_on(client.connections().remove_connection(target)))?;
+        py.detach(|| client.connections().remove_connection(target))?;
         Ok(())
     }
 
@@ -1824,7 +1810,7 @@ impl Linkedin {
     #[pyo3(signature = ())]
     pub fn get_conversations_list(&self, py: Python<'_>) -> PyLnResult<Vec<ConversationData>> {
         let client = self.client()?;
-        let convs = py.detach(|| RUNTIME.block_on(client.messaging().get_conversations_list()))?;
+        let convs = py.detach(|| client.messaging().get_conversations_list())?;
         Ok(convs.into_iter().map(Into::into).collect())
     }
 
@@ -1841,7 +1827,7 @@ impl Linkedin {
     pub fn send_message(&self, py: Python<'_>, message: &str, dest_urn: &str) -> PyLnResult<()> {
         let client = self.client()?;
         let urn = dest_urn.parse::<ProfileId>()?;
-        py.detach(|| RUNTIME.block_on(client.messaging().send_message(message, &urn)))?;
+        py.detach(|| client.messaging().send_message(message, &urn))?;
         Ok(())
     }
 
@@ -1871,7 +1857,7 @@ impl Linkedin {
             })
             .collect::<Result<Vec<_>, PyErr>>()?;
 
-        py.detach(|| RUNTIME.block_on(client.messaging().send_group_message(message, &urns)))
+        py.detach(|| client.messaging().send_group_message(message, &urns))
             .map_err(PyLinkedInError::from)?;
         Ok(())
     }
@@ -1895,8 +1881,7 @@ impl Linkedin {
     ) -> PyLnResult<BaseProfileData> {
         let client = self.client()?;
         let target = vanity_name.as_vanity_str()?;
-        let base_p =
-            py.detach(|| RUNTIME.block_on(client.people().get_infos_of_a_profile(target)))?;
+        let base_p = py.detach(|| client.people().get_infos_of_a_profile(target))?;
         Ok(base_p.into())
     }
 
@@ -1919,8 +1904,7 @@ impl Linkedin {
     ) -> PyLnResult<NetworkInfoData> {
         let client = self.client()?;
         let target = vanity_name.as_vanity_str()?;
-        let net_info =
-            py.detach(|| RUNTIME.block_on(client.people().get_network_infos_of_a_profile(target)))?;
+        let net_info = py.detach(|| client.people().get_network_infos_of_a_profile(target))?;
         Ok(net_info.into())
     }
 
@@ -1943,8 +1927,7 @@ impl Linkedin {
     ) -> PyLnResult<FullProfileData> {
         let client = self.client()?;
         let target = vanity_name.as_vanity_str()?;
-        let full_p =
-            py.detach(|| RUNTIME.block_on(client.people().get_full_infos_of_a_profile(target)))?;
+        let full_p = py.detach(|| client.people().get_full_infos_of_a_profile(target))?;
         Ok(full_p.into())
     }
 
@@ -1960,7 +1943,7 @@ impl Linkedin {
     pub fn follow_people(&self, py: Python<'_>, urn: &str) -> PyLnResult<()> {
         let client = self.client()?;
         let parsed_urn = urn.parse::<ProfileId>()?;
-        py.detach(|| RUNTIME.block_on(client.people().follow_people(&parsed_urn)))?;
+        py.detach(|| client.people().follow_people(&parsed_urn))?;
         Ok(())
     }
 
@@ -1976,7 +1959,7 @@ impl Linkedin {
     pub fn unfollow_people(&self, py: Python<'_>, urn: &str) -> PyLnResult<()> {
         let client = self.client()?;
         let parsed_urn = urn.parse::<ProfileId>()?;
-        py.detach(|| RUNTIME.block_on(client.people().unfollow_people(&parsed_urn)))?;
+        py.detach(|| client.people().unfollow_people(&parsed_urn))?;
         Ok(())
     }
 
@@ -2006,7 +1989,7 @@ impl Linkedin {
             .visibility(visibility.into())
             .comments_scope(comments_scope.into())
             .build();
-        py.detach(|| RUNTIME.block_on(client.posts().publish_post(&post)))?;
+        py.detach(|| client.posts().publish_post(&post))?;
         Ok(())
     }
 
@@ -2026,7 +2009,7 @@ impl Linkedin {
         post_urn: &str,
     ) -> PyLnResult<()> {
         let client = self.client()?;
-        py.detach(|| RUNTIME.block_on(client.posts().react_to_post(reaction.into(), post_urn)))?;
+        py.detach(|| client.posts().react_to_post(reaction.into(), post_urn))?;
         Ok(())
     }
 
@@ -2147,8 +2130,9 @@ impl Linkedin {
         };
 
         let client = self.client()?;
+        // Release the GIL while executing the synchronous HTTP search loop.
         let results = py
-            .detach(|| RUNTIME.block_on(client.search().search_people(&core_builder)))
+            .detach(|| client.search().search_people(&core_builder))
             .map_err(PyLinkedInError::from)?;
         Ok(results.into_iter().map(Into::into).collect())
     }
@@ -2172,11 +2156,14 @@ impl Linkedin {
     #[pyo3(signature = (_exc_type=None, _exc_value=None, _traceback=None))]
     fn __exit__(
         &mut self,
+        py: Python<'_>,
         _exc_type: Option<&Bound<'_, PyAny>>,
         _exc_value: Option<&Bound<'_, PyAny>>,
         _traceback: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
-        if self.inner.take().is_some() {
+        if let Some(inner) = self.inner.take() {
+            // Release the GIL while reqwest::blocking shuts down and logs from its runtime thread.
+            py.detach(|| drop(inner));
             log::debug!("LinkedIn client session closed by context manager.");
         }
         Ok(false)
@@ -2187,6 +2174,16 @@ impl Linkedin {
             "<Linkedin (Active Session)>".to_string()
         } else {
             "<Linkedin (Closed Session)>".to_string()
+        }
+    }
+}
+
+impl Drop for Linkedin {
+    fn drop(&mut self) {
+        if let Some(inner) = self.inner.take() {
+            // Release the GIL if attached so reqwest::blocking's runtime thread
+            // can log and shut down without deadlocking against pyo3_log.
+            Python::try_attach(|py| py.detach(|| drop(inner)));
         }
     }
 }

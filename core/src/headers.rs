@@ -1,6 +1,6 @@
 use crate::errors::LinkedInError;
 use log::debug;
-use wreq::header::{ACCEPT, ACCEPT_LANGUAGE, CONNECTION, HeaderMap, HeaderValue};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONNECTION, HeaderMap, HeaderValue};
 
 /// Creates HeaderMap with static headers and dynamic CSRF token.
 pub(crate) fn create_headers(csrf_token: &str) -> Result<HeaderMap, LinkedInError> {

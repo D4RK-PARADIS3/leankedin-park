@@ -6,8 +6,7 @@ use leankedin_park::models::search::SearchPeopleBuilder;
 use leankedin_park::{Browser, ClientConfig, Linkedin};
 use std::error::Error;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
 
     let config = ClientConfig::new(Browser::Firefox).with_evasion_delay_in_seconds(2.0..=4.0)?;
@@ -25,7 +24,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
 
     println!("Searching for Rust Developers...");
-    let results = linkedin.search().search_people(&search_query).await?;
+    let results = linkedin.search().search_people(&search_query)?;
 
     println!("Found {} results. Processing...", results.len());
 
@@ -39,7 +38,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         if let Some(urn_str) = &person.urn {
             if let Ok(urn) = urn_str.parse::<ProfileId>() {
                 println!("Following {}...", urn.0);
-                match linkedin.people().follow_people(urn).await {
+                match linkedin.people().follow_people(urn) {
                     Ok(_) => println!("Successfully followed!"),
                     Err(e) => println!("Failed to follow: {}", e),
                 }

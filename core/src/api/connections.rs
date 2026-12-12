@@ -27,7 +27,7 @@ impl<'a> ConnectionsClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the network request fails or data cannot be parsed.
-    pub async fn get_invitations(
+    pub fn get_invitations(
         &self,
         start: u32,
         limit: u32,
@@ -45,8 +45,7 @@ impl<'a> ConnectionsClient<'a> {
                 "/relationships/invitationViews",
                 Some(&params),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success(format_args!(
                 "Failed to retrieve the invitations starting from {start} with limit of {limit}."
             ))?; // must be done in two steps otherwise it gets freed
@@ -92,7 +91,7 @@ impl<'a> ConnectionsClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the API fails to register the response.
-    pub async fn reply_invitation(
+    pub fn reply_invitation(
         &self,
         invitation_entity_urn: &InvitationId,
         invitation_shared_secret: &str,
@@ -110,8 +109,7 @@ impl<'a> ConnectionsClient<'a> {
         };
 
         self.0
-            ._post(&url, Some(&payload), Some(&params), RequestType::ApiRequest)
-            .await?
+            ._post(&url, Some(&payload), Some(&params), RequestType::ApiRequest)?
             .verify_success(format_args!(
                 "Reply '{}' to invitation {} has failed",
                 action.as_str(),
@@ -130,7 +128,7 @@ impl<'a> ConnectionsClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the custom message exceeds 300 characters, or if the request cannot be sent.
-    pub async fn send_connection_request(
+    pub fn send_connection_request(
         &self,
         request: &ConnectionRequest,
     ) -> Result<(), LinkedInError> {
@@ -150,8 +148,7 @@ impl<'a> ConnectionsClient<'a> {
                 fetched_profile = self
                     .0
                     .people()
-                    .get_infos_of_a_profile(&request.target_vanity_name)
-                    .await?;
+                    .get_infos_of_a_profile(&request.target_vanity_name)?;
                 &fetched_profile.profile_urn
             }
         };
@@ -179,8 +176,7 @@ impl<'a> ConnectionsClient<'a> {
                 Some(&payload),
                 Some(&params),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success(format_args!(
                 "Failed to send connection request to {}",
                 request.target_vanity_name
@@ -203,18 +199,14 @@ impl<'a> ConnectionsClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the disconnect action fails.
-    pub async fn remove_connection(
-        &self,
-        vanity_name: impl AsVanityStr,
-    ) -> Result<(), LinkedInError> {
+    pub fn remove_connection(&self, vanity_name: impl AsVanityStr) -> Result<(), LinkedInError> {
         let vanity_name = vanity_name.as_vanity_str()?;
         let url = format!("/identity/profiles/{}/profileActions", vanity_name);
 
         let params = [("action", "disconnect")];
 
         self.0
-            ._post::<(), _>(&url, None, Some(&params), RequestType::ApiRequest)
-            .await?
+            ._post::<(), _>(&url, None, Some(&params), RequestType::ApiRequest)?
             .verify_success(format_args!(
                 "Failed to remove connection of user {}",
                 vanity_name

@@ -6,8 +6,7 @@ use leankedin_park::models::identifiers::VanityName;
 use leankedin_park::{Browser, ClientConfig, Linkedin};
 use std::error::Error;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     // Initialize the logger to monitor API interactions
     env_logger::init();
 
@@ -19,7 +18,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let linkedin = Linkedin::with_config(config)?;
 
     // 1. Fetch the authenticated user's profile
-    let my_profile = linkedin.account().get_my_profile().await?;
+    let my_profile = linkedin.account().get_my_profile()?;
     println!(
         "Successfully connected as: {} {}",
         my_profile.first_name, my_profile.last_name
@@ -31,10 +30,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let target_vanity = "williamhgates".parse::<VanityName>()?;
 
     println!("Fetching profile for {}...", target_vanity.as_str());
-    let target_profile = linkedin
-        .people()
-        .get_infos_of_a_profile(&target_vanity)
-        .await?;
+    let target_profile = linkedin.people().get_infos_of_a_profile(&target_vanity)?;
 
     println!(
         "Found profile: {} {} ({:?})",

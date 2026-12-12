@@ -4,6 +4,8 @@ Build/install the extension first. Dummy manual cookies avoid reading any browse
 profile, and limit=0 prevents every accepted search from sending a request.
 """
 
+import gc
+import logging
 import unittest
 
 from leankedin_park import (
@@ -104,6 +106,21 @@ class SearchValidationTests(unittest.TestCase):
         self.client.__exit__()
         with self.assertRaisesRegex(RuntimeError, "already closed"):
             self.client.__enter__()
+
+    def test_gc_drop_with_logging_enabled_does_not_deadlock(self):
+        root_logger = logging.getLogger()
+        previous_level = root_logger.level
+        root_logger.setLevel(1)
+        try:
+            # Construct and drop a client without __exit__() while trace-level
+            # Python logging is enabled to exercise GIL detachment in Drop.
+            client = Linkedin.with_config(
+                ClientConfig.from_cookies("dummy", "ajax:123")
+            )
+            del client
+            gc.collect()
+        finally:
+            root_logger.setLevel(previous_level)
 
 
 if __name__ == "__main__":

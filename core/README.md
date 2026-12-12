@@ -10,9 +10,9 @@ A fast, ergonomic, and lightweight client for the LinkedIn Voyager API, implemen
 
 - **100% Pure Rust**: Zero runtime Python dependencies.
 - 🍪 **Automatic Cookie Extraction**: Effortlessly extract active session cookies directly from local browsers (Firefox, Chrome, Safari, Edge, Brave, Chromium) or provide manual cookies / Netscape format cookie files.
-- 🛡️ **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with atomic timeline reservation and FIFO serialized transport to protect your account.
+- 🛡️ **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with atomic timeline reservation and serialized transport to protect your account.
 - 🎯 **Strongly Typed & Validated**: Strictly typed identifiers (URNs, Vanity names, Invitation IDs, Conversation IDs) preventing runtime request errors.
-- ⚡ **Lightweight & High-Performance**: Built on `tokio` and `wreq` without running heavy headless browser instances (Playwright/Puppeteer/Selenium).
+- ⚡ **Lightweight & High-Performance**: Built on synchronous `reqwest` without running heavy headless browser instances (Playwright/Puppeteer/Selenium).
 - 👥 **Comprehensive Voyager API Coverage**:
   - **Search**: Advanced people search with fine-grained filters (keywords, company, location, schools, network depth) or direct import from LinkedIn search URLs.
   - **Profiles**: Profile details, follower metrics, view counts, connection statuses.
@@ -46,12 +46,11 @@ Although several web browsers work (Firefox, Chrome, Safari, Edge, Brave, Chromi
 -   **Case 2: Not signed in.** Sign in using your credentials, ensuring the **"Keep me signed in"** option is checked. Close Firefox, open it again, and return to LinkedIn. If you are still logged into your account, you are ready to run `leankedin-park`.
 
 
-Add `leankedin-park` and `tokio` to your `Cargo.toml`:
+Add `leankedin-park` to your `Cargo.toml`:
 
 ```toml
 [dependencies]
 leankedin-park = "0.1.0-alpha.1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ### Quickstart Example
@@ -59,8 +58,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```rust
 use leankedin_park::prelude::*;
 
-#[tokio::main]
-async fn main() -> Result<(), LinkedInError> {
+fn main() -> Result<(), LinkedInError> {
     // Configure client with automatic browser cookie extraction and jitter delay
     let config = ClientConfig::new(Browser::Firefox)
         .with_evasion_delay_in_seconds(1.0..=3.0)?;
@@ -70,13 +68,12 @@ async fn main() -> Result<(), LinkedInError> {
     // Fetch account views
     let views = client
         .account()
-        .get_current_profile_views_last_90_days()
-        .await?;
+        .get_current_profile_views_last_90_days()?;
     println!("Profile views: {} ({})", views.num_views, views.time_frame);
 
     // Fetch a public profile and display all identity, location, and network fields
     let vanity: VanityName = "williamhgates".parse()?;
-    let profile = client.people().get_full_infos_of_a_profile(&vanity).await?;
+    let profile = client.people().get_full_infos_of_a_profile(&vanity)?;
     println!("Full profile:\n{profile:#?}");
 
     Ok(())
@@ -88,8 +85,7 @@ async fn main() -> Result<(), LinkedInError> {
 ```rust
 use leankedin_park::prelude::*;
 
-#[tokio::main]
-async fn main() -> Result<(), LinkedInError> {
+fn main() -> Result<(), LinkedInError> {
     let client = Linkedin::new(Browser::Firefox)?;
 
     // Search people using fluent builder
@@ -102,7 +98,7 @@ async fn main() -> Result<(), LinkedInError> {
         .limit(10)
         .build();
 
-    let results = client.search().search_people(&query).await?;
+    let results = client.search().search_people(&query)?;
     for person in results {
         println!(
             "- {}: {}",

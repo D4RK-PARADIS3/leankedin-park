@@ -23,12 +23,12 @@ impl<'a> MessagingClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the message payload cannot be serialized or the API request fails.
-    pub async fn send_message(
+    pub fn send_message(
         &self,
         message_to_send: &str,
         urn_destinataire: &ProfileId,
     ) -> Result<(), LinkedInError> {
-        let my_urn = self.0.get_or_fetch_urn().await?;
+        let my_urn = self.0.get_or_fetch_urn()?;
 
         const PARAMS: [(&str, &str); 1] = [("action", "createMessage")];
 
@@ -60,8 +60,7 @@ impl<'a> MessagingClient<'a> {
                 body_string,
                 Some(&PARAMS),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success("Failed to send message")?;
 
         info!("Successfully sent a direct message");
@@ -78,12 +77,12 @@ impl<'a> MessagingClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the message fails to send.
-    pub async fn send_group_message(
+    pub fn send_group_message(
         &self,
         message_to_send: &str,
         urn_destinataires: &[ProfileId],
     ) -> Result<(), LinkedInError> {
-        let my_urn = self.0.get_or_fetch_urn().await?;
+        let my_urn = self.0.get_or_fetch_urn()?;
 
         const PARAMS: [(&str, &str); 1] = [("action", "createMessage")];
 
@@ -116,8 +115,7 @@ impl<'a> MessagingClient<'a> {
                 body_string,
                 Some(&PARAMS),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success("Failed to send message")?;
 
         // Report the operation without exposing group membership in application logs.
@@ -136,8 +134,8 @@ impl<'a> MessagingClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the GraphQL query fails or conversation elements cannot be parsed.
-    pub async fn get_conversations_list(&self) -> Result<Vec<ConversationData>, LinkedInError> {
-        let my_urn = self.0.get_or_fetch_urn().await?;
+    pub fn get_conversations_list(&self) -> Result<Vec<ConversationData>, LinkedInError> {
+        let my_urn = self.0.get_or_fetch_urn()?;
 
         const QUERY_ID: &str = "messengerConversations.0d5e6781bbee71c3e51c8843c6519f48";
 
@@ -150,8 +148,7 @@ impl<'a> MessagingClient<'a> {
 
         let binding = self
             .0
-            ._fetch::<()>(&url, None, RequestType::ApiRequest)
-            .await?
+            ._fetch::<()>(&url, None, RequestType::ApiRequest)?
             .verify_success(format_args!("Failed to fetch your list of conversations."))?;
 
         let parsed_data: LinkedInApi = binding.json()?;

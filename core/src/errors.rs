@@ -2,7 +2,7 @@
 //!
 //! Categorizes network, configuration, validation, serialization, and API domain errors.
 
-use wreq::header::{InvalidHeaderName, InvalidHeaderValue};
+use reqwest::header::{InvalidHeaderName, InvalidHeaderValue};
 
 /// Errors related to cookie and session management.
 #[derive(Debug, thiserror::Error)]
@@ -116,7 +116,7 @@ pub enum PublishPostError {
 #[error("{context} (HTTP {status})")]
 pub struct HttpApiError {
     /// The HTTP status code returned by LinkedIn.
-    pub status: wreq::StatusCode,
+    pub status: reqwest::StatusCode,
     /// Contextual description of the failed action.
     pub context: String,
 }
@@ -150,7 +150,7 @@ pub enum SearchError {
 pub enum LinkedInError {
     /// Underlying HTTP transport network error.
     #[error("Network request failed: {0}")]
-    Network(#[from] wreq::Error),
+    Network(#[from] reqwest::Error),
 
     /// File or standard I/O error.
     #[error("IO operation failed: {0}")]

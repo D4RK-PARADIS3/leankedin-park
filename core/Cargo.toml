@@ -11,9 +11,7 @@ categories = ["web-programming::http-client", "api-bindings"]
 
 
 [dependencies]
-tokio = { version = "1", features = ["rt", "sync", "time"] }
-wreq = { version = "=6.0.0-rc.28", features = ["cookies", "json"] }
-wreq-util = "=3.0.0-rc.10"
+reqwest = { version = "0.13", features = ["blocking", "cookies", "json"] }
 rookie = "0.5.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -28,4 +26,3 @@ bytes = "1.11"
 
 [dev-dependencies]
 env_logger = "0.11"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

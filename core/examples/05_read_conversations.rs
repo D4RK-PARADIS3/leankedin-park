@@ -5,8 +5,7 @@
 use leankedin_park::{Browser, ClientConfig, Linkedin};
 use std::error::Error;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     // 1. Logger initialization (monitor GraphQL requests and delays)
     env_logger::init();
 
@@ -18,7 +17,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // 3. Messaging API call
     println!("Fetching your inbox...");
-    let conversations = linkedin.messaging().get_conversations_list().await?;
+    let conversations = linkedin.messaging().get_conversations_list()?;
 
     println!(
         "Success: found {} active human conversation(s).\n",

@@ -6,7 +6,7 @@ A fast, ergonomic, and memory-efficient client for the LinkedIn Voyager API, imp
 
 -   🍪 **Automatic Cookie Extraction**: Effortlessly extract active session cookies directly from local browsers (Firefox, Chrome, Safari, Edge, Brave, Chromium) or provide manual cookies / Netscape format cookie files.
     
--   🛡️ **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with atomic timeline reservation and FIFO serialized transport to keep your account safe.
+-   🛡️ **Anti-Bot Throttling & Evasion**: Configurable random delay between requests with atomic timeline reservation and serialized transport to keep your account safe.
     
 -   🎯 **Strongly Typed & Validated**: Strictly typed identifiers (URNs, Vanity names, Invitation IDs, Conversation IDs) preventing runtime request errors.
     
@@ -169,7 +169,6 @@ Add `leankedin-park` to your `Cargo.toml`:
 ```toml
 [dependencies]
 leankedin-park = { path = "core" } 
-tokio = { version = "1", features = ["full"] } 
 ```
 
 ### Quickstart Example
@@ -177,8 +176,7 @@ tokio = { version = "1", features = ["full"] }
 ```rust
 use leankedin_park::prelude::*;
 
-#[tokio::main]
-async fn main() -> Result<(), LinkedInError> {
+fn main() -> Result<(), LinkedInError> {
     // Configure client with automatic browser cookie extraction
 
     let config = ClientConfig::new(Browser::Firefox).with_evasion_delay_in_seconds(1.0..=3.0)?;
@@ -187,13 +185,12 @@ async fn main() -> Result<(), LinkedInError> {
     // Fetch account views
     let views = client
         .account()
-        .get_current_profile_views_last_90_days()
-        .await?;
+        .get_current_profile_views_last_90_days()?;
     println!("Profile views: {} ({})", views.num_views, views.time_frame);
 
     // Fetch a public profile
     let vanity = VanityName::new("williamhgates")?; // this is Bill
-    let profile = client.people().get_full_infos_of_a_profile(&vanity).await?;
+    let profile = client.people().get_full_infos_of_a_profile(&vanity)?;
     println!("Found: {} {}", profile.first_name, profile.last_name);
 
     Ok(())
@@ -218,9 +215,9 @@ Check out [`core/examples/`](./core/examples) for more detailed examples:
 
 ## Reliability and diagnostics
 
-Requests acquire the FIFO transport permit before reserving their next start
+Requests acquire the serialized transport lock before reserving their next start
 time. A slow response therefore cannot consume the spacing of requests waiting
-behind it. Cancelling a request releases its permit, including during the delay.
+behind it. Returning an error during delay validation releases the lock.
 
 Search filters encode user-provided values according to the Rest.li URL grammar.
 Python searches reject unknown keywords, extra positional arguments, and mixed

@@ -5,8 +5,7 @@
 use leankedin_park::{Browser, ClientConfig, Linkedin, models::connections::InvitationAction};
 use std::error::Error;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
 
     let config = ClientConfig::new(Browser::Firefox).with_evasion_delay_in_seconds(2.0..=5.0)?;
@@ -14,7 +13,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Fetch up to 10 pending invitations
     println!("Fetching pending connection requests...");
-    let invitations = linkedin.connections().get_invitations(0, 10).await?;
+    let invitations = linkedin.connections().get_invitations(0, 10)?;
 
     println!("You have {} pending invitations.", invitations.len());
     println!("{:?}", invitations);
@@ -28,7 +27,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match linkedin
             .connections()
             .reply_invitation(&inv.entity_urn, &inv.shared_secret, action)
-            .await
         {
             Ok(_) => println!(
                 "Successfully processed invitation from {} {}",

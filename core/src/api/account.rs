@@ -18,15 +18,12 @@ impl<'a> AccountClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the request fails or if the payload structure is unexpected.
-    pub async fn get_current_profile_views_last_90_days(
-        &self,
-    ) -> Result<ProfileViews, LinkedInError> {
+    pub fn get_current_profile_views_last_90_days(&self) -> Result<ProfileViews, LinkedInError> {
         info!("Fetching current profile views (last 90 days)...");
 
         let raw_data: dto::RawResponse = self
             .0
-            ._fetch::<()>("/identity/wvmpCards", None, RequestType::ApiRequest)
-            .await?
+            ._fetch::<()>("/identity/wvmpCards", None, RequestType::ApiRequest)?
             .verify_success("Can't fetch last 90 days profile views.")?
             .json()?;
 
@@ -63,13 +60,12 @@ impl<'a> AccountClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the network request fails or data cannot be parsed.
-    pub async fn get_my_profile(&self) -> Result<LinkedInProfile, LinkedInError> {
+    pub fn get_my_profile(&self) -> Result<LinkedInProfile, LinkedInError> {
         info!("Fetching your own profile info...");
 
         let response = self
             .0
-            ._fetch::<()>("/me", None, RequestType::ApiRequest)
-            .await?
+            ._fetch::<()>("/me", None, RequestType::ApiRequest)?
             .verify_success("Can't fetch your profile informations")?;
 
         info!("Successfully fetched your profile informations");

@@ -9,10 +9,10 @@ A fast, ergonomic, and memory-efficient Python client for the LinkedIn Voyager A
 ## Key Features
 
 - ⚡ **Ultra-Fast & Lightweight**: Built on native Rust HTTP stack. No resource-heavy browser automation (Puppeteer/Playwright/Selenium) eating CPU and RAM.
-- 🍪 **Automatic Cookie Extraction**: Effortlessly extract session cookies directly from local browsers (Firefox, Chrome, Safari, Edge, Brave, Chromium) or supply manual cookie headers.
-- 🛡️ **Anti-Bot Throttling**: Built-in human-like request jitter, atomic timeline reservation, and serialized FIFO request queueing.
-- 🐍 **First-Class Python Ergonomics**: Clean context managers (`with Linkedin...`), fluent query builders, and complete type stubs (`.pyi`) for full autocompletion in VS Code, PyCharm, and type checkers (Pyright, Mypy).
-- 👥 **Comprehensive Voyager API Coverage**:
+- **Automatic Cookie Extraction**: Effortlessly extract session cookies directly from local browsers (Firefox, Chrome, Safari, Edge, Brave, Chromium) or supply manual cookie headers.
+- **Anti-Bot Throttling**: Built-in human-like request jitter, atomic timeline reservation, and serialized request queueing.
+- **First-Class Python Ergonomics**: Clean context managers (`with Linkedin...`), fluent query builders, and complete type stubs (`.pyi`) for full autocompletion in VS Code, PyCharm, and type checkers (Pyright, Mypy).
+- **Comprehensive Voyager API Coverage**:
   - **People Search**: Advanced filters (keywords, companies, locations, network depth) or direct import from copied LinkedIn search URLs.
   - **Profiles**: Profile inspection, follower metrics, view counts, connection statuses.
   - **Connections & Invitations**: Manage pending invitations, accept/reject requests, and send connection requests with personalized notes.

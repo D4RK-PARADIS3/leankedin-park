@@ -28,7 +28,7 @@ impl<'a> PeopleClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the network request fails or data cannot be parsed.
-    pub async fn get_network_infos_of_a_profile(
+    pub fn get_network_infos_of_a_profile(
         &self,
         vanity_name: impl AsVanityStr,
     ) -> Result<NetworkInfo, LinkedInError> {
@@ -41,8 +41,7 @@ impl<'a> PeopleClient<'a> {
 
         Ok(self
             .0
-            ._fetch::<()>(&url, None, RequestType::ApiRequest)
-            .await?
+            ._fetch::<()>(&url, None, RequestType::ApiRequest)?
             .verify_success(format_args!(
                 "Failed to fetch the network info of {}",
                 vanity_name
@@ -64,7 +63,7 @@ impl<'a> PeopleClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the profile is not found or request fails.
-    pub async fn get_infos_of_a_profile(
+    pub fn get_infos_of_a_profile(
         &self,
         vanity_name: impl AsVanityStr,
     ) -> Result<BaseProfile, LinkedInError> {
@@ -77,8 +76,7 @@ impl<'a> PeopleClient<'a> {
 
         let response = self
             .0
-            ._fetch::<()>(&url, None, RequestType::ApiRequest)
-            .await?
+            ._fetch::<()>(&url, None, RequestType::ApiRequest)?
             .verify_success(format_args!("Failed to fetch infos of {}.", vanity_name))?;
 
         let elements = response
@@ -106,14 +104,14 @@ impl<'a> PeopleClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the base identity cannot be retrieved.
-    pub async fn get_full_infos_of_a_profile(
+    pub fn get_full_infos_of_a_profile(
         &self,
         vanity_name: impl AsVanityStr,
     ) -> Result<FullProfile, LinkedInError> {
         let vanity_name = vanity_name.as_vanity_str()?;
-        let identity = self.get_infos_of_a_profile(vanity_name).await?;
+        let identity = self.get_infos_of_a_profile(vanity_name)?;
 
-        let network_info = match self.get_network_infos_of_a_profile(vanity_name).await {
+        let network_info = match self.get_network_infos_of_a_profile(vanity_name) {
             Ok(info) => {
                 debug!("Network info successfully fetched for {}", vanity_name);
                 Some(info)
@@ -139,7 +137,7 @@ impl<'a> PeopleClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the follow action fails.
-    pub async fn follow_people(&self, target_urn: &ProfileId) -> Result<(), LinkedInError> {
+    pub fn follow_people(&self, target_urn: &ProfileId) -> Result<(), LinkedInError> {
         let slug = format!(
             "/feed/dash/followingStates/urn:li:fsd_followingState:urn:li:fsd_profile:{}",
             target_urn.id()
@@ -152,8 +150,7 @@ impl<'a> PeopleClient<'a> {
         };
 
         self.0
-            ._post::<FollowPayload, ()>(&slug, Some(&payload), None, RequestType::ApiRequest)
-            .await?
+            ._post::<FollowPayload, ()>(&slug, Some(&payload), None, RequestType::ApiRequest)?
             .verify_success(format_args!("Failed to follow user {}", target_urn.id()))?;
 
         Ok(())
@@ -168,7 +165,7 @@ impl<'a> PeopleClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the unfollow action fails.
-    pub async fn unfollow_people(&self, target_urn: &ProfileId) -> Result<(), LinkedInError> {
+    pub fn unfollow_people(&self, target_urn: &ProfileId) -> Result<(), LinkedInError> {
         let slug = format!(
             "/feed/dash/followingStates/urn:li:fsd_followingState:urn:li:fsd_profile:{}",
             target_urn.id()
@@ -181,8 +178,7 @@ impl<'a> PeopleClient<'a> {
         };
 
         self.0
-            ._post::<_, ()>(&slug, Some(&payload), None, RequestType::ApiRequest)
-            .await?
+            ._post::<_, ()>(&slug, Some(&payload), None, RequestType::ApiRequest)?
             .verify_success(format_args!("Failed to unfollow user {}", target_urn.id()))?;
 
         Ok(())

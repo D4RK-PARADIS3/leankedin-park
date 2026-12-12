@@ -19,7 +19,7 @@ impl<'a> PostsClient<'a> {
     /// # Errors
     ///
     /// Returns [`LinkedInError`] if the reaction could not be registered by the API.
-    pub async fn react_to_post(
+    pub fn react_to_post(
         &self,
         type_of_the_reaction: ReactionType,
         urn_of_the_post: &str,
@@ -44,8 +44,7 @@ impl<'a> PostsClient<'a> {
                 Some(&payload),
                 Some(&PARAMS),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success("Failed to react to post.")?;
 
         Ok(())
@@ -61,7 +60,7 @@ impl<'a> PostsClient<'a> {
     ///
     /// Returns [`LinkedInError::PublishPost`] if the content is empty or exceeds 3,000 characters.
     /// Returns [`LinkedInError`] if the GraphQL publication request fails.
-    pub async fn publish_post(&self, post: &NewPost) -> Result<(), LinkedInError> {
+    pub fn publish_post(&self, post: &NewPost) -> Result<(), LinkedInError> {
         const QUERY_ID: &str = "voyagerContentcreationDashShares.279996efa5064c01775d5aff003d9377";
         const MAX_LENGTH: u32 = 3_000;
         let trimmed_text = post.text.trim();
@@ -84,8 +83,7 @@ impl<'a> PostsClient<'a> {
                 Some(&payload),
                 Some(&params),
                 RequestType::ApiRequest,
-            )
-            .await?
+            )?
             .verify_success("Failed to publish post.")?;
 
         Ok(())

@@ -1,14 +1,12 @@
 use crate::api::{Browser, CookieSource};
 use crate::errors::{ClientConfigError, CookieError, LinkedInError};
 use log::{debug, info, trace};
+use reqwest::Url;
+use reqwest::cookie::{CookieStore, Jar};
+use reqwest::header::HeaderValue;
 use rookie::enums::Cookie;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
-use wreq::header::HeaderValue;
-use wreq::{
-    Uri,
-    cookie::{CookieStore, Jar},
-};
 
 #[cfg(target_os = "macos")]
 use rookie::safari;
@@ -91,8 +89,7 @@ fn import_cookie_jar(cookies: &[Cookie]) -> Result<Jar, LinkedInError> {
             cookie.name, cookie.domain, cookie.path
         );
         let host = cookie.domain.trim_start_matches('.');
-        let origin = format!("https://{host}/")
-            .parse::<Uri>()
+        let origin = Url::parse(&format!("https://{host}/"))
             .map_err(|_| LinkedInError::Api("Invalid imported cookie domain".into()))?;
         let path = if cookie.path.is_empty() {
             "/"
@@ -283,16 +280,9 @@ mod tests {
     }
 
     fn cookie_header(jar: &dyn CookieStore, url: &str) -> String {
-        match jar.cookies(&url.parse::<Uri>().unwrap()) {
-            wreq::cookie::Cookies::Compressed(value) => value.to_str().unwrap().to_owned(),
-            wreq::cookie::Cookies::Uncompressed(values) => values
-                .iter()
-                .map(|v| v.to_str().unwrap())
-                .collect::<Vec<_>>()
-                .join("; "),
-            wreq::cookie::Cookies::Empty => String::new(),
-            _ => panic!("Unexpected cookie representation"),
-        }
+        jar.cookies(&Url::parse(url).unwrap())
+            .map(|v| v.to_str().unwrap().to_owned())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -447,5 +437,22 @@ mod tests {
 
         let token = get_csrf_token_from_cookies_vec(&cookies);
         assert_eq!(token, Some("ajax:98765"));
+    }
+
+    #[test]
+    fn manual_cookies_populate_reqwest_jar_for_api_requests() {
+        let (jar, csrf_token) = new(
+            Browser::Firefox,
+            &CookieSource::Manual {
+                li_at: "secret_li_at".into(),
+                jsessionid: "\"ajax:424242\"".into(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(csrf_token, "ajax:424242");
+        let header = cookie_header(&jar, "https://www.linkedin.com/voyager/api/me");
+        assert!(header.contains("li_at=secret_li_at"));
+        assert!(header.contains("JSESSIONID=\"ajax:424242\""));
     }
 }

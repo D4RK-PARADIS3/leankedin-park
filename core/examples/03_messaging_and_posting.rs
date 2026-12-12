@@ -7,8 +7,7 @@ use leankedin_park::models::posts::{AllowedCommentersScope, NewPost, VisibilityT
 use leankedin_park::{Browser, ClientConfig, Linkedin};
 use std::error::Error;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error>> {
     env_logger::init();
 
     let config = ClientConfig::new(Browser::Edge).with_evasion_delay_in_seconds(1.5..=3.0)?;
@@ -23,7 +22,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build();
 
     println!("Publishing post...");
-    match linkedin.posts().publish_post(&post).await {
+    match linkedin.posts().publish_post(&post) {
         Ok(_) => println!("Post published successfully!"),
         Err(e) => println!("Failed to publish post: {}", e), // E.g., if post is empty
     }
@@ -35,11 +34,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let message_text = "Hello! This is an example message sent with leankedin-park.";
 
     println!("Sending message to URN: {}...", target_urn.as_str());
-    match linkedin
-        .messaging()
-        .send_message(message_text, &target_urn)
-        .await
-    {
+    match linkedin.messaging().send_message(message_text, &target_urn) {
         Ok(_) => println!("Message sent successfully!"),
         Err(e) => println!("Failed to send message: {}", e),
     }
