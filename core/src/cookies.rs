@@ -4,20 +4,69 @@ use log::{debug, info, trace};
 use reqwest::Url;
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::HeaderValue;
-use rookie::enums::Cookie;
+use std::fmt;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "browser-cookies", target_os = "macos"))]
 use rookie::safari;
+#[cfg(feature = "browser-cookies")]
 use rookie::{brave, chrome, chromium, edge, firefox};
 
+#[cfg(feature = "browser-cookies")]
 const LINKEDIN_DOMAIN: &str = "linkedin.com";
 const LINKEDIN_DOMAIN_FOR_MANDATORY_COOKIES: &str = ".www.linkedin.com"; // "li_at" and "JSESSIONID" cookies, this domain is only used for manually loaded cookies
 const COOKIE_LI_AT: &str = "li_at";
 const COOKIE_JSESSIONID: &str = "JSESSIONID";
 
 const ESSENTIAL_COOKIES: &[&str] = &[COOKIE_LI_AT, COOKIE_JSESSIONID];
+const HTTP_ONLY_PREFIX: &str = "#HttpOnly_";
+const ALLOWED_LINKEDIN_DOMAINS: &[&str] = &[
+    ".linkedin.com",
+    "linkedin.com",
+    "www.linkedin.com",
+    ".www.linkedin.com",
+];
+
+#[derive(Clone)]
+pub(crate) struct RawCookie {
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub expires: Option<u64>,
+    pub name: String,
+    pub value: String,
+    pub http_only: bool,
+}
+
+impl fmt::Debug for RawCookie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawCookie")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .field("secure", &self.secure)
+            .field("expires", &self.expires)
+            .field("name", &self.name)
+            .field("value", &"<REDACTED>")
+            .field("http_only", &self.http_only)
+            .finish()
+    }
+}
+
+#[cfg(feature = "browser-cookies")]
+impl From<rookie::enums::Cookie> for RawCookie {
+    fn from(c: rookie::enums::Cookie) -> Self {
+        Self {
+            domain: c.domain,
+            path: c.path,
+            secure: c.secure,
+            expires: c.expires,
+            name: c.name,
+            value: c.value,
+            http_only: c.http_only,
+        }
+    }
+}
 
 pub(crate) fn new(browser: Browser, source: &CookieSource) -> Result<(Jar, String), LinkedInError> {
     let cookies = match source {
@@ -28,7 +77,7 @@ pub(crate) fn new(browser: Browser, source: &CookieSource) -> Result<(Jar, Strin
         CookieSource::Manual { li_at, jsessionid } => {
             info!("Using manually provided li_at and JSESSIONID cookies.");
             vec![
-                Cookie {
+                RawCookie {
                     domain: LINKEDIN_DOMAIN_FOR_MANDATORY_COOKIES.to_string(),
                     path: "/".to_string(),
                     secure: true,
@@ -36,9 +85,8 @@ pub(crate) fn new(browser: Browser, source: &CookieSource) -> Result<(Jar, Strin
                     name: COOKIE_LI_AT.to_string(),
                     value: li_at.clone(),
                     http_only: true,
-                    same_site: 0,
                 },
-                Cookie {
+                RawCookie {
                     domain: LINKEDIN_DOMAIN_FOR_MANDATORY_COOKIES.to_string(),
                     path: "/".to_string(),
                     secure: true,
@@ -46,7 +94,6 @@ pub(crate) fn new(browser: Browser, source: &CookieSource) -> Result<(Jar, Strin
                     name: COOKIE_JSESSIONID.to_string(),
                     value: jsessionid.clone(),
                     http_only: true,
-                    same_site: 0,
                 },
             ]
         }
@@ -81,9 +128,13 @@ pub(crate) fn new(browser: Browser, source: &CookieSource) -> Result<(Jar, Strin
 // Keep each cookie's original scope instead of flattening all cookies onto
 // www.linkedin.com. In particular, .linkedin.com cookies also apply to uploads
 // on another LinkedIn subdomain, while /voyager cookies stay on that path.
-fn import_cookie_jar(cookies: &[Cookie]) -> Result<Jar, LinkedInError> {
+fn import_cookie_jar(cookies: &[RawCookie]) -> Result<Jar, LinkedInError> {
     let jar = Jar::default();
+    let now = current_unix_timestamp();
     for cookie in cookies {
+        if is_cookie_expired(cookie, now) {
+            continue;
+        }
         trace!(
             "Processing cookie: '{}' (Domain: {}, Path: {})",
             cookie.name, cookie.domain, cookie.path
@@ -113,9 +164,10 @@ fn import_cookie_jar(cookies: &[Cookie]) -> Result<Jar, LinkedInError> {
     Ok(jar)
 }
 
+#[cfg(feature = "browser-cookies")]
 pub(crate) fn get_linkedin_cookies_from_browser(
     browser: Browser,
-) -> Result<Vec<Cookie>, LinkedInError> {
+) -> Result<Vec<RawCookie>, LinkedInError> {
     let domains = Some(vec![LINKEDIN_DOMAIN.to_string()]);
 
     debug!("Querying system keychain/database for browser: '{browser}'");
@@ -133,10 +185,28 @@ pub(crate) fn get_linkedin_cookies_from_browser(
     }
     .map_err(|e| ClientConfigError::RookieCrate(e.to_string()))?;
 
-    Ok(result)
+    Ok(result.into_iter().map(RawCookie::from).collect())
 }
 
-pub(crate) fn validate_essential_cookies(cookies: &[Cookie]) -> Result<(), LinkedInError> {
+#[cfg(not(feature = "browser-cookies"))]
+pub(crate) fn get_linkedin_cookies_from_browser(
+    _browser: Browser,
+) -> Result<Vec<RawCookie>, LinkedInError> {
+    Err(ClientConfigError::BrowserCookiesDisabled.into())
+}
+
+fn current_unix_timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn is_cookie_expired(cookie: &RawCookie, now: u64) -> bool {
+    matches!(cookie.expires, Some(exp) if exp > 0 && exp < now)
+}
+
+pub(crate) fn validate_essential_cookies(cookies: &[RawCookie]) -> Result<(), LinkedInError> {
     let missing_cookies: Vec<&'static str> = ESSENTIAL_COOKIES
         .iter()
         .copied()
@@ -152,17 +222,15 @@ pub(crate) fn validate_essential_cookies(cookies: &[Cookie]) -> Result<(), Linke
         .into());
     }
 
-    let current_timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = current_unix_timestamp();
 
-    if let Some(li_at_cookie) = cookies.iter().find(|c| c.name == COOKIE_LI_AT)
-        && let Some(expiration_date) = li_at_cookie.expires
-        && expiration_date > 0
-        && expiration_date < current_timestamp
-    {
-        return Err(CookieError::Expired(COOKIE_LI_AT.to_string()).into());
+    for &essential_name in ESSENTIAL_COOKIES {
+        let has_valid = cookies
+            .iter()
+            .any(|c| c.name == essential_name && !is_cookie_expired(c, now));
+        if !has_valid {
+            return Err(CookieError::Expired(essential_name.to_string()).into());
+        }
     }
 
     Ok(())
@@ -173,62 +241,92 @@ pub(crate) trait CookieSliceExt {
     fn has_cookie(&self, name: &str) -> bool;
 }
 
-impl CookieSliceExt for [Cookie] {
+impl CookieSliceExt for [RawCookie] {
     fn has_cookie(&self, name: &str) -> bool {
         self.iter().any(|c| c.name == name)
     }
 }
 
-pub(crate) fn get_csrf_token_from_cookies_vec(cookies: &[Cookie]) -> Option<&str> {
+pub(crate) fn get_csrf_token_from_cookies_vec(cookies: &[RawCookie]) -> Option<&str> {
+    let now = current_unix_timestamp();
     cookies
         .iter()
-        .find(|c| c.name == COOKIE_JSESSIONID)
+        .find(|c| c.name == COOKIE_JSESSIONID && !is_cookie_expired(c, now))
+        .or_else(|| cookies.iter().find(|c| c.name == COOKIE_JSESSIONID))
         .map(|c| c.value.trim_matches('"'))
 }
 
-/// Helper: Parses a Netscape cookie file and returns rookie::Cookie.
+fn strip_http_only_prefix(line: &str) -> Option<&str> {
+    let prefix = line.get(..HTTP_ONLY_PREFIX.len())?;
+    if prefix.eq_ignore_ascii_case(HTTP_ONLY_PREFIX) {
+        line.get(HTTP_ONLY_PREFIX.len()..)
+    } else {
+        None
+    }
+}
+
+fn is_allowed_linkedin_domain(domain: &str) -> bool {
+    ALLOWED_LINKEDIN_DOMAINS
+        .iter()
+        .any(|allowed| domain.eq_ignore_ascii_case(allowed))
+}
+
+fn parse_netscape_bool(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("true") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Helper: Parses a Netscape cookie file and returns `RawCookie`s.
 /// Zero dependencies, fast, and handles format subtleties (like the #HttpOnly_ flag).
-fn parse_netscape_cookies(content: &str) -> Vec<Cookie> {
+fn parse_netscape_cookies(content: &str) -> Vec<RawCookie> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     content
         .lines()
         .map(str::trim)
-        // Ignore empty lines and normal comments
-        // IMPORTANT: Keep lines starting with "#HttpOnly_" because they are valid cookies!
-        .filter(|line| {
-            !line.is_empty() && (!line.starts_with('#') || line.starts_with("#HttpOnly_"))
-        })
+        .filter(|line| !line.is_empty())
         .filter_map(|line| {
-            let is_http_only = line.starts_with("#HttpOnly_");
-            let clean_line = if is_http_only {
-                line.strip_prefix("#HttpOnly_").unwrap_or(line).trim_start()
+            let (is_http_only, clean_line) = if let Some(rest) = strip_http_only_prefix(line) {
+                (true, rest.trim_start())
+            } else if line.starts_with('#') {
+                return None;
             } else {
-                line
+                (false, line)
             };
 
             // Netscape format separates 7 columns with tabs
             let mut cols = clean_line.split('\t');
 
-            let domain_str = cols.next()?;
-            if !domain_str.contains("linkedin.com") {
+            let domain_str = cols.next()?.trim();
+            if !is_allowed_linkedin_domain(domain_str) {
                 return None;
             }
-            let domain = domain_str.to_string();
+            let domain = domain_str.to_ascii_lowercase();
 
-            let _ = cols.next()?; // Flag "include_subdomains" (unused by rookie)
+            let _ = parse_netscape_bool(cols.next()?)?;
             let path = cols.next()?.to_string();
-            let secure = cols.next()?.eq_ignore_ascii_case("true");
+            let secure = parse_netscape_bool(cols.next()?)?;
             let expires_str = cols.next()?;
-            // Try parsing as f64 (accepts "123" AND "123.45"),
-            // then convert to u64 (which truncates decimal part)
-            let expires = expires_str
-                .parse::<f64>()
-                .ok()
-                .filter(|&v| v > 0.0)
-                .map(|v| v as u64);
+            let expires_val = expires_str.parse::<f64>().ok()?;
+            if !expires_val.is_finite() || expires_val < 0.0 {
+                return None;
+            }
+            let expires = if expires_val == 0.0 {
+                None
+            } else {
+                Some((expires_val as u64).max(1))
+            };
             let name = cols.next()?.to_string();
+            if name.is_empty() {
+                return None;
+            }
             let value = cols.next()?.to_string();
 
-            Some(Cookie {
+            Some(RawCookie {
                 domain,
                 path,
                 secure,
@@ -236,7 +334,6 @@ fn parse_netscape_cookies(content: &str) -> Vec<Cookie> {
                 name,
                 value,
                 http_only: is_http_only,
-                same_site: 0,
             })
         })
         .collect()
@@ -245,7 +342,6 @@ fn parse_netscape_cookies(content: &str) -> Vec<Cookie> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rookie::enums::Cookie;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Generates a Unix timestamp (in seconds) relative to today.
@@ -266,8 +362,8 @@ mod tests {
     }
 
     /// Existing helper to mock simple cookies (without parsing)
-    fn mock_cookie(name: &str, value: &str) -> Cookie {
-        Cookie {
+    fn mock_cookie(name: &str, value: &str) -> RawCookie {
+        RawCookie {
             domain: LINKEDIN_DOMAIN_FOR_MANDATORY_COOKIES.to_string(),
             path: "/".to_string(),
             secure: true,
@@ -275,7 +371,6 @@ mod tests {
             name: name.to_string(),
             value: value.to_string(),
             http_only: true,
-            same_site: 0,
         }
     }
 
@@ -454,5 +549,123 @@ mod tests {
         let header = cookie_header(&jar, "https://www.linkedin.com/voyager/api/me");
         assert!(header.contains("li_at=secret_li_at"));
         assert!(header.contains("JSESSIONID=\"ajax:424242\""));
+    }
+
+    #[test]
+    fn netscape_parser_accepts_whitelisted_domains_bom_case_insensitive_httponly_and_zero_expiry() {
+        let future_ts = get_timestamp_offset(365);
+        let raw_file = format!(
+            "\u{feff}# Netscape HTTP Cookie File\n\
+            .LINKEDIN.COM\tTRUE\t/\tTRUE\t{future_ts}.647\tli_at\tTOKEN_1\n\
+            #httponly_linkedin.com\tFALSE\t/\tTRUE\t0\tJSESSIONID\t\"ajax:session\"\n\
+            www.linkedin.com\tFALSE\t/\tTRUE\t{future_ts}\tc1\tv1\n\
+            #HttpOnly_.www.linkedin.com\tTRUE\t/\tFALSE\t0\tc2\tv2\n"
+        );
+
+        let cookies = parse_netscape_cookies(&raw_file);
+        assert_eq!(cookies.len(), 4);
+        assert_eq!(cookies[0].domain, ".linkedin.com");
+        assert_eq!(cookies[0].expires, Some(future_ts));
+        assert_eq!(cookies[1].domain, "linkedin.com");
+        assert!(cookies[1].http_only);
+        assert_eq!(cookies[1].expires, None);
+        assert_eq!(cookies[2].domain, "www.linkedin.com");
+        assert_eq!(cookies[3].domain, ".www.linkedin.com");
+        assert!(cookies[3].http_only);
+        assert!(!cookies[3].secure);
+        assert!(validate_essential_cookies(&cookies).is_ok());
+    }
+
+    #[test]
+    fn netscape_parser_rejects_non_whitelisted_domains_and_malformed_fields() {
+        let future_ts = get_timestamp_offset(365);
+        let raw_file = format!(
+            ".fr.linkedin.com\tTRUE\t/\tTRUE\t{future_ts}\tli_at\tbad1\n\
+            evil-linkedin.com\tTRUE\t/\tTRUE\t{future_ts}\tli_at\tbad2\n\
+            linkedin.com.evil.com\tTRUE\t/\tTRUE\t{future_ts}\tli_at\tbad3\n\
+            #HttpOnly_.fr.linkedin.com\tTRUE\t/\tTRUE\t{future_ts}\tJSESSIONID\tbad4\n\
+            .linkedin.com\tMAYBE\t/\tTRUE\t{future_ts}\tli_at\tbad5\n\
+            .linkedin.com\tTRUE\t/\tINVALID\t{future_ts}\tli_at\tbad6\n\
+            .linkedin.com\tTRUE\t/\tTRUE\t-5\tli_at\tbad7\n\
+            .linkedin.com\tTRUE\t/\tTRUE\tNaN\tli_at\tbad8\n\
+            .linkedin.com\tTRUE\t/\tTRUE\tnot_a_number\tli_at\tbad9\n\
+            .linkedin.com\tTRUE\t/\tTRUE\t{future_ts}\t\tbad10\n"
+        );
+
+        let cookies = parse_netscape_cookies(&raw_file);
+        assert!(cookies.is_empty(), "Unexpected parsed cookies: {cookies:?}");
+    }
+
+    #[test]
+    fn validate_essential_cookies_rejects_expired_jsessionid() {
+        let past_ts = get_timestamp_offset(-2);
+        let future_ts = get_timestamp_offset(365);
+
+        let raw_file = format!(
+            ".linkedin.com\tTRUE\t/\tTRUE\t{future_ts}\tli_at\tVALID_TOKEN\n\
+            .linkedin.com\tTRUE\t/\tTRUE\t{past_ts}\tJSESSIONID\t\"ajax:expired\"\n"
+        );
+
+        let cookies = parse_netscape_cookies(&raw_file);
+        let result = validate_essential_cookies(&cookies);
+        match result {
+            Err(LinkedInError::Cookie(CookieError::Expired(cookie_name))) => {
+                assert_eq!(cookie_name, "JSESSIONID");
+            }
+            other => panic!("Expected CookieError::Expired(\"JSESSIONID\"), got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_essential_cookies_prefer_non_expired_in_any_order() {
+        let past_ts = get_timestamp_offset(-2);
+        let future_ts = get_timestamp_offset(365);
+
+        for expired_first in [true, false] {
+            let mut li_at_expired = mock_cookie("li_at", "OLD_LI_AT");
+            li_at_expired.expires = Some(past_ts);
+            let mut li_at_valid = mock_cookie("li_at", "NEW_LI_AT");
+            li_at_valid.expires = Some(future_ts);
+
+            let mut jsession_expired = mock_cookie("JSESSIONID", "\"ajax:old\"");
+            jsession_expired.expires = Some(past_ts);
+            let mut jsession_valid = mock_cookie("JSESSIONID", "\"ajax:new\"");
+            jsession_valid.expires = Some(future_ts);
+
+            let cookies = if expired_first {
+                vec![li_at_expired, li_at_valid, jsession_expired, jsession_valid]
+            } else {
+                vec![li_at_valid, li_at_expired, jsession_valid, jsession_expired]
+            };
+
+            assert!(validate_essential_cookies(&cookies).is_ok());
+            assert_eq!(get_csrf_token_from_cookies_vec(&cookies), Some("ajax:new"));
+            let jar = import_cookie_jar(&cookies).unwrap();
+            let header = cookie_header(&jar, "https://www.linkedin.com/voyager/api/me");
+            assert!(header.contains("li_at=NEW_LI_AT"));
+            assert!(!header.contains("OLD_LI_AT"));
+            assert!(header.contains("JSESSIONID=\"ajax:new\""));
+            assert!(!header.contains("ajax:old"));
+        }
+    }
+
+    #[test]
+    fn raw_cookie_debug_redacts_value() {
+        let c = mock_cookie("li_at", "TOP_SECRET_VALUE");
+        let dbg = format!("{c:?}");
+        assert!(dbg.contains("<REDACTED>"));
+        assert!(!dbg.contains("TOP_SECRET_VALUE"));
+    }
+
+    #[cfg(not(feature = "browser-cookies"))]
+    #[test]
+    fn browser_cookie_auto_returns_disabled_error_when_feature_off() {
+        let result = new(Browser::Firefox, &CookieSource::Auto);
+        assert!(matches!(
+            result,
+            Err(LinkedInError::Config(
+                ClientConfigError::BrowserCookiesDisabled
+            ))
+        ));
     }
 }

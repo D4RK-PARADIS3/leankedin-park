@@ -52,6 +52,12 @@ pub enum ClientConfigError {
         /// Upper bound provided.
         max: f64,
     },
+
+    /// Browser cookie extraction was requested while the `browser-cookies` feature is disabled.
+    #[error(
+        "Browser cookie extraction is disabled (enable the 'browser-cookies' Cargo feature or use CookieSource::Manual / CookieSource::NetscapeFile)"
+    )]
+    BrowserCookiesDisabled,
 }
 
 /// Errors related to messaging operations.
@@ -199,6 +205,22 @@ pub enum LinkedInError {
     /// Non-success HTTP API status error.
     #[error(transparent)]
     Http(#[from] HttpApiError),
+
+    /// Session cookies were rejected or redirected to a login/checkpoint page.
+    #[error("LinkedIn session expired (HTTP {status})")]
+    SessionExpired {
+        /// HTTP status code returned by LinkedIn (401, 403, or 3xx auth redirect).
+        status: reqwest::StatusCode,
+        /// Optional `Location` header returned on redirect responses.
+        location: Option<String>,
+    },
+
+    /// LinkedIn rate limit reached (HTTP 429).
+    #[error("LinkedIn rate limit reached: {context} (HTTP 429)")]
+    RateLimited {
+        /// Contextual description of the rate-limited action.
+        context: String,
+    },
 
     /// Incompatible search response or incomplete pagination.
     #[error(transparent)]

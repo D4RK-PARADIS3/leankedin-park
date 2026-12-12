@@ -35,11 +35,13 @@ __all__ = [
     "ProfileDistance",
     "ProfileViews",
     "PublishPostError",
+    "RateLimitedError",
     "ReactionType",
     "ReceivedInvitation",
     "SearchError",
     "SearchPeople",
     "SearchPeopleBuilder",
+    "SessionExpiredError",
     "UrlError",
     "UrnError",
     "VanityNameError",
@@ -147,6 +149,39 @@ class ClientConfig:
 
         Args:
             path (str): The absolute or relative path to the cookies file.
+
+        Returns:
+            ClientConfig: The updated configuration instance (mutated in-place).
+        """
+
+    def with_proxy(self, /, proxy_url: str | None) -> ClientConfig:
+        """
+        Configures an HTTP or SOCKS5 proxy URL for all requests (pass None or blank to clear).
+
+        Args:
+            proxy_url (str | None): Proxy URL such as `http://user:pass@host:port` or `socks5://host:port`.
+
+        Returns:
+            ClientConfig: The updated configuration instance (mutated in-place).
+        """
+
+    def with_user_agent(self, /, user_agent: str | None) -> ClientConfig:
+        """
+        Configures a custom `User-Agent` header sent on all requests (pass None or blank to clear).
+
+        Args:
+            user_agent (str | None): Custom User-Agent header value.
+
+        Returns:
+            ClientConfig: The updated configuration instance (mutated in-place).
+        """
+
+    def with_api_base_url(self, /, base_url: str | None) -> ClientConfig:
+        """
+        Overrides the Voyager API base URL (trailing slashes are stripped; pass None or blank to reset).
+
+        Args:
+            base_url (str | None): Base URL replacing `https://www.linkedin.com/voyager/api`.
 
         Returns:
             ClientConfig: The updated configuration instance (mutated in-place).
@@ -1157,6 +1192,27 @@ class HttpApiError(LinkedInAPIError):
     """HTTP error; status and context are attached when Rust raises this error.
 
     Directly constructing HttpApiError does not populate these attributes.
+    """
+
+    status: int
+    context: str
+
+class SessionExpiredError(HttpApiError):
+    """Raised when LinkedIn rejects session cookies (401/403) or redirects to a login/checkpoint page.
+
+    status, context, and location are attached when Rust raises this error.
+    Directly constructing SessionExpiredError does not populate these attributes.
+    """
+
+    status: int
+    context: str
+    location: str | None
+
+class RateLimitedError(HttpApiError):
+    """Raised when LinkedIn returns HTTP 429 Too Many Requests.
+
+    status (429) and context are attached when Rust raises this error.
+    Directly constructing RateLimitedError does not populate these attributes.
     """
 
     status: int

@@ -210,7 +210,7 @@ impl std::fmt::Display for Browser {
 }
 
 /// Configuration options for initializing a [`Linkedin`] client instance.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ClientConfig {
     /// Target browser for automatic cookie extraction.
     pub browser: Browser,
@@ -218,6 +218,25 @@ pub struct ClientConfig {
     pub cookie_source: CookieSource,
     /// Optional randomized delay range (in seconds) between outgoing HTTP requests.
     pub evasion_delay: Option<RangeInclusive<f64>>,
+    /// Optional HTTP or SOCKS5 proxy URL (may contain credentials; redacted in `Debug`).
+    pub proxy_url: Option<String>,
+    /// Optional custom `User-Agent` header sent on all requests.
+    pub user_agent: Option<String>,
+    /// Optional base URL overriding `https://www.linkedin.com/voyager/api` (without trailing `/`).
+    pub api_base_url: Option<String>,
+}
+
+impl fmt::Debug for ClientConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientConfig")
+            .field("browser", &self.browser)
+            .field("cookie_source", &self.cookie_source)
+            .field("evasion_delay", &self.evasion_delay)
+            .field("proxy_url", &self.proxy_url.as_ref().map(|_| "<REDACTED>"))
+            .field("user_agent", &self.user_agent)
+            .field("api_base_url", &self.api_base_url)
+            .finish()
+    }
 }
 
 impl ClientConfig {
@@ -229,7 +248,24 @@ impl ClientConfig {
             browser,
             cookie_source: CookieSource::Auto,
             evasion_delay: Some(DEFAULT_EVASION_RANGE_IN_SECONDS),
+            proxy_url: None,
+            user_agent: None,
+            api_base_url: None,
         }
+    }
+
+    /// Creates a new configuration using manually provided `li_at` and `JSESSIONID` cookies.
+    ///
+    /// No local browser profile is read.
+    pub fn from_manual_cookies(li_at: impl Into<String>, jsessionid: impl Into<String>) -> Self {
+        Self::new(Browser::Firefox).with_manual_cookies(li_at, jsessionid)
+    }
+
+    /// Creates a new configuration loading cookies from a Netscape-format cookies file.
+    ///
+    /// No local browser profile is read.
+    pub fn from_cookies_file(path: impl Into<PathBuf>) -> Self {
+        Self::new(Browser::Firefox).with_cookies_file(path)
     }
 
     /// Configures a randomized delay range in seconds applied before each outgoing request.
@@ -312,6 +348,42 @@ impl ClientConfig {
     /// Configures loading cookies from an exported text file in Netscape standard format.
     pub fn with_cookies_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.cookie_source = CookieSource::NetscapeFile(path.into());
+        self
+    }
+
+    /// Configures an HTTP or SOCKS5 proxy URL for all requests (empty/blank values clear it).
+    pub fn with_proxy(mut self, proxy_url: impl Into<String>) -> Self {
+        let raw = proxy_url.into();
+        let trimmed = raw.trim();
+        self.proxy_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+        self
+    }
+
+    /// Configures a custom `User-Agent` header for all requests (empty/blank values clear it).
+    pub fn with_user_agent(mut self, user_agent: impl Into<String>) -> Self {
+        let raw = user_agent.into();
+        let trimmed = raw.trim();
+        self.user_agent = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_owned())
+        };
+        self
+    }
+
+    /// Overrides the Voyager API base URL (trailing slashes are stripped; empty values reset to default).
+    pub fn with_api_base_url(mut self, base_url: impl Into<String>) -> Self {
+        let raw = base_url.into();
+        let normalized = raw.trim().trim_end_matches('/');
+        self.api_base_url = if normalized.is_empty() {
+            None
+        } else {
+            Some(normalized.to_owned())
+        };
         self
     }
 }
@@ -426,9 +498,16 @@ impl Linkedin {
         search::SearchClient(self)
     }
 
-    pub(crate) fn build_url(uri: &str, request_type: RequestType) -> String {
+    pub(crate) fn build_url(&self, uri: &str, request_type: RequestType) -> String {
+        let base = self
+            .config
+            .api_base_url
+            .as_deref()
+            .map(|s| s.trim().trim_end_matches('/'))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(Self::LINKEDIN_API_URL);
         match request_type {
-            RequestType::ApiRequest => format!("{}{}", Self::LINKEDIN_API_URL, uri),
+            RequestType::ApiRequest => format!("{base}{uri}"),
         }
     }
 
@@ -443,6 +522,11 @@ impl Linkedin {
 
         let response = request.send()?;
         let status = response.status();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         let bytes = response.bytes()?;
 
         // Status, duration and byte counts are useful diagnostics without exposing
@@ -453,7 +537,11 @@ impl Linkedin {
             started.elapsed(),
             bytes.len()
         );
-        Ok(ApiResponse { status, bytes })
+        Ok(ApiResponse {
+            status,
+            location,
+            bytes,
+        })
     }
 
     /// Merges serializable parameters into a URL without overwriting existing query strings.
@@ -493,7 +581,7 @@ impl Linkedin {
         request_type: RequestType,
     ) -> Result<ApiResponse, LinkedInError> {
         let mut parsed_url =
-            Url::parse(&Self::build_url(uri, request_type)).map_err(UrlError::from)?;
+            Url::parse(&self.build_url(uri, request_type)).map_err(UrlError::from)?;
 
         Self::append_query_params(&mut parsed_url, params)?;
         let url_str = parsed_url.as_str();
@@ -511,7 +599,7 @@ impl Linkedin {
         request_type: RequestType,
     ) -> Result<ApiResponse, LinkedInError> {
         let mut parsed_url =
-            Url::parse(&Self::build_url(uri, request_type)).map_err(UrlError::from)?;
+            Url::parse(&self.build_url(uri, request_type)).map_err(UrlError::from)?;
 
         Self::append_query_params(&mut parsed_url, params)?;
 
@@ -543,7 +631,7 @@ impl Linkedin {
         request_type: RequestType,
     ) -> Result<ApiResponse, LinkedInError> {
         let mut parsed_url =
-            Url::parse(&Self::build_url(uri, request_type)).map_err(UrlError::from)?;
+            Url::parse(&self.build_url(uri, request_type)).map_err(UrlError::from)?;
 
         Self::append_query_params(&mut parsed_url, params)?;
         let url_str = parsed_url.as_str();
@@ -569,6 +657,7 @@ fn log_request(method: &'static str, body_bytes: usize) {
 
 pub(crate) struct ApiResponse {
     pub status: reqwest::StatusCode,
+    pub location: Option<String>,
     pub bytes: bytes::Bytes,
 }
 
@@ -587,6 +676,39 @@ pub(crate) trait ResponseExt {
 
 impl ResponseExt for ApiResponse {
     fn verify_success<D: std::fmt::Display>(self, error_context: D) -> Result<Self, LinkedInError> {
+        if self.status == reqwest::StatusCode::UNAUTHORIZED
+            || self.status == reqwest::StatusCode::FORBIDDEN
+        {
+            return Err(LinkedInError::SessionExpired {
+                status: self.status,
+                location: self.location,
+            });
+        }
+
+        if self.status.is_redirection() {
+            if self
+                .location
+                .as_deref()
+                .is_some_and(crate::client::is_auth_redirect_location)
+            {
+                return Err(LinkedInError::SessionExpired {
+                    status: self.status,
+                    location: self.location,
+                });
+            }
+            return Err(HttpApiError {
+                status: self.status,
+                context: error_context.to_string(),
+            }
+            .into());
+        }
+
+        if self.status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(LinkedInError::RateLimited {
+                context: error_context.to_string(),
+            });
+        }
+
         if self.status.is_success() {
             Ok(self)
         } else {
@@ -684,6 +806,41 @@ mod tests {
             .with_evasion_delay_in_seconds(1.5..=3.0)
             .unwrap();
         assert_eq!(config.evasion_delay, Some(1.5..=3.0));
+    }
+
+    #[test]
+    fn client_config_builders_normalize_blank_values_and_trailing_slashes() {
+        let config = ClientConfig::from_manual_cookies("li", "js")
+            .with_proxy("   ")
+            .with_user_agent("  ")
+            .with_api_base_url("http://127.0.0.1:8080/voyager/api///");
+        assert_eq!(config.proxy_url, None);
+        assert_eq!(config.user_agent, None);
+        assert_eq!(
+            config.api_base_url.as_deref(),
+            Some("http://127.0.0.1:8080/voyager/api")
+        );
+
+        let cleared = config.with_api_base_url("  /  ");
+        assert_eq!(cleared.api_base_url, None);
+    }
+
+    #[test]
+    fn verify_success_treats_non_auth_redirect_as_http_error() {
+        for location in [
+            Some("https://www.linkedin.com/voyager/api/v2".to_string()),
+            None,
+        ] {
+            let resp = ApiResponse {
+                status: reqwest::StatusCode::FOUND,
+                location,
+                bytes: bytes::Bytes::new(),
+            };
+            let err = resp.verify_success("redirect test").err().unwrap();
+            assert!(
+                matches!(err, LinkedInError::Http(HttpApiError { status, .. }) if status == reqwest::StatusCode::FOUND)
+            );
+        }
     }
 }
 

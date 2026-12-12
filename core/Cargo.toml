@@ -10,9 +10,13 @@ keywords = ["linkedin", "api", "client", "scraper"]
 categories = ["web-programming::http-client", "api-bindings"]
 
 
+[features]
+default = ["browser-cookies"]
+browser-cookies = ["dep:rookie"]
+
 [dependencies]
-reqwest = { version = "0.13", features = ["blocking", "cookies", "json"] }
-rookie = "0.5.6"
+reqwest = { version = "0.13", features = ["blocking", "cookies", "json", "gzip", "brotli", "socks"] }
+rookie = { version = "0.5.6", optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 rand = "0.9"

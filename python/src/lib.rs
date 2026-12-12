@@ -141,6 +141,8 @@ pyo3::create_exception!(leankedin_park, VanityNameError, LinkedInAPIError);
 pyo3::create_exception!(leankedin_park, UrlError, LinkedInAPIError);
 pyo3::create_exception!(leankedin_park, PublishPostError, LinkedInAPIError);
 pyo3::create_exception!(leankedin_park, HttpApiError, LinkedInAPIError);
+pyo3::create_exception!(leankedin_park, SessionExpiredError, HttpApiError);
+pyo3::create_exception!(leankedin_park, RateLimitedError, HttpApiError);
 // Search schema failures are distinct from an ordinary successful empty result.
 pyo3::create_exception!(leankedin_park, SearchError, LinkedInAPIError);
 
@@ -185,6 +187,23 @@ impl From<PyLinkedInError> for PyErr {
                 let py_err = HttpApiError::new_err(http_err.to_string());
                 let value = py_err.value(py);
                 let _ = value.setattr("status", status);
+                let _ = value.setattr("context", context);
+                py_err
+            }),
+            core_errors::LinkedInError::SessionExpired { status, location } => {
+                Python::attach(|py| {
+                    let py_err = SessionExpiredError::new_err(msg);
+                    let value = py_err.value(py);
+                    let _ = value.setattr("status", status.as_u16());
+                    let _ = value.setattr("context", "LinkedIn session expired");
+                    let _ = value.setattr("location", location);
+                    py_err
+                })
+            }
+            core_errors::LinkedInError::RateLimited { context } => Python::attach(|py| {
+                let py_err = RateLimitedError::new_err(msg);
+                let value = py_err.value(py);
+                let _ = value.setattr("status", 429u16);
                 let _ = value.setattr("context", context);
                 py_err
             }),
@@ -251,8 +270,7 @@ impl ClientConfig {
     #[pyo3(signature = (li_at, jsessionid))]
     pub fn from_cookies(li_at: &str, jsessionid: &str) -> Self {
         Self {
-            inner: CoreClientConfig::new(CoreBrowser::Firefox)
-                .with_manual_cookies(li_at, jsessionid),
+            inner: CoreClientConfig::from_manual_cookies(li_at, jsessionid),
         }
     }
 
@@ -263,7 +281,7 @@ impl ClientConfig {
     #[pyo3(signature = (path))]
     pub fn from_cookies_file(path: PathBuf) -> Self {
         Self {
-            inner: CoreClientConfig::new(CoreBrowser::Firefox).with_cookies_file(path),
+            inner: CoreClientConfig::from_cookies_file(path),
         }
     }
 
@@ -343,6 +361,60 @@ impl ClientConfig {
         path: PathBuf,
     ) -> PyRefMut<'py, Self> {
         slf.inner.cookie_source = ::leankedin_park::api::CookieSource::NetscapeFile(path);
+        slf
+    }
+
+    /// Configures an HTTP or SOCKS5 proxy URL for all requests (pass None or blank to clear).
+    ///
+    /// Args:
+    ///     proxy_url (str | None): Proxy URL such as `http://user:pass@host:port` or `socks5://host:port`.
+    ///
+    /// Returns:
+    ///     ClientConfig: The updated configuration instance (mutated in-place).
+    #[pyo3(signature = (proxy_url))]
+    pub fn with_proxy<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        proxy_url: Option<&str>,
+    ) -> PyRefMut<'py, Self> {
+        slf.inner.proxy_url = CoreClientConfig::new(slf.inner.browser)
+            .with_proxy(proxy_url.unwrap_or_default())
+            .proxy_url;
+        slf
+    }
+
+    /// Configures a custom `User-Agent` header sent on all requests (pass None or blank to clear).
+    ///
+    /// Args:
+    ///     user_agent (str | None): Custom User-Agent header value.
+    ///
+    /// Returns:
+    ///     ClientConfig: The updated configuration instance (mutated in-place).
+    #[pyo3(signature = (user_agent))]
+    pub fn with_user_agent<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        user_agent: Option<&str>,
+    ) -> PyRefMut<'py, Self> {
+        slf.inner.user_agent = CoreClientConfig::new(slf.inner.browser)
+            .with_user_agent(user_agent.unwrap_or_default())
+            .user_agent;
+        slf
+    }
+
+    /// Overrides the Voyager API base URL (trailing slashes are stripped; pass None or blank to reset).
+    ///
+    /// Args:
+    ///     base_url (str | None): Base URL replacing `https://www.linkedin.com/voyager/api`.
+    ///
+    /// Returns:
+    ///     ClientConfig: The updated configuration instance (mutated in-place).
+    #[pyo3(signature = (base_url))]
+    pub fn with_api_base_url<'py>(
+        mut slf: PyRefMut<'py, Self>,
+        base_url: Option<&str>,
+    ) -> PyRefMut<'py, Self> {
+        slf.inner.api_base_url = CoreClientConfig::new(slf.inner.browser)
+            .with_api_base_url(base_url.unwrap_or_default())
+            .api_base_url;
         slf
     }
 
@@ -2213,6 +2285,8 @@ fn leankedin_park(py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("UrlError", py.get_type::<UrlError>())?;
     m.add("PublishPostError", py.get_type::<PublishPostError>())?;
     m.add("HttpApiError", py.get_type::<HttpApiError>())?;
+    m.add("SessionExpiredError", py.get_type::<SessionExpiredError>())?;
+    m.add("RateLimitedError", py.get_type::<RateLimitedError>())?;
     m.add("SearchError", py.get_type::<SearchError>())?;
 
     m.add_class::<Browser>()?;
@@ -2348,6 +2422,145 @@ mod search_error_tests {
                 assert!(error.is_instance_of::<SearchError>(py));
                 assert!(error.is_instance_of::<LinkedInAPIError>(py));
                 assert_eq!(error.value(py).str().unwrap().to_str().unwrap(), expected);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod client_config_and_http_error_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    fn serve_single_response(response: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut reader = BufReader::new(&stream);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0
+                        || line == "\r\n"
+                        || line == "\n"
+                    {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}/voyager/api"), handle)
+    }
+
+    #[test]
+    fn session_expired_and_rate_limited_map_to_http_subclasses_with_attributes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let (base_url, handle) = serve_single_response(
+                "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let client = CoreLinkedin::with_config(
+                CoreClientConfig::from_manual_cookies("li_at_val", "\"ajax:123\"")
+                    .without_evasion_delay()
+                    .with_api_base_url(base_url),
+            )
+            .unwrap();
+            let err = client.account().get_my_profile().unwrap_err();
+            let _ = handle.join();
+
+            let py_err: PyErr = PyLinkedInError::from(err).into();
+            assert!(py_err.is_instance_of::<SessionExpiredError>(py));
+            assert!(py_err.is_instance_of::<HttpApiError>(py));
+            assert!(py_err.is_instance_of::<LinkedInAPIError>(py));
+            let val = py_err.value(py);
+            assert_eq!(
+                val.getattr("status").unwrap().extract::<u16>().unwrap(),
+                302
+            );
+            assert_eq!(
+                val.getattr("location")
+                    .unwrap()
+                    .extract::<Option<String>>()
+                    .unwrap()
+                    .as_deref(),
+                Some("/login")
+            );
+            assert!(
+                !val.getattr("context")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap()
+                    .is_empty()
+            );
+
+            let rate_err: PyErr = PyLinkedInError::from(core_errors::LinkedInError::RateLimited {
+                context: "profile fetch".to_string(),
+            })
+            .into();
+            assert!(rate_err.is_instance_of::<RateLimitedError>(py));
+            assert!(rate_err.is_instance_of::<HttpApiError>(py));
+            assert!(rate_err.is_instance_of::<LinkedInAPIError>(py));
+            let rval = rate_err.value(py);
+            assert_eq!(
+                rval.getattr("status").unwrap().extract::<u16>().unwrap(),
+                429
+            );
+            assert_eq!(
+                rval.getattr("context")
+                    .unwrap()
+                    .extract::<String>()
+                    .unwrap(),
+                "profile fetch"
+            );
+
+            let disabled_err: PyErr = PyLinkedInError::from(core_errors::LinkedInError::from(
+                core_errors::ClientConfigError::BrowserCookiesDisabled,
+            ))
+            .into();
+            assert!(disabled_err.is_instance_of::<ClientConfigError>(py));
+            assert!(disabled_err.is_instance_of::<LinkedInAPIError>(py));
+        });
+    }
+
+    #[test]
+    fn python_client_config_builders_normalize_and_redact_repr() {
+        Python::initialize();
+        Python::attach(|py| {
+            let cfg = Py::new(py, ClientConfig::from_cookies("secret_li", "\"ajax:sec\"")).unwrap();
+            {
+                let mut borrowed = cfg.borrow_mut(py);
+                borrowed = ClientConfig::with_proxy(
+                    borrowed,
+                    Some("http://alice:supersecret@127.0.0.1:8080"),
+                );
+                borrowed = ClientConfig::with_user_agent(borrowed, Some("  PyUA/2.0  "));
+                borrowed = ClientConfig::with_api_base_url(
+                    borrowed,
+                    Some("http://127.0.0.1:9000/voyager/api///"),
+                );
+                assert_eq!(
+                    borrowed.inner.proxy_url.as_deref(),
+                    Some("http://alice:supersecret@127.0.0.1:8080")
+                );
+                assert_eq!(borrowed.inner.user_agent.as_deref(), Some("PyUA/2.0"));
+                assert_eq!(
+                    borrowed.inner.api_base_url.as_deref(),
+                    Some("http://127.0.0.1:9000/voyager/api")
+                );
+                let repr = borrowed.__repr__();
+                for sensitive in ["supersecret", "alice", "secret_li", "ajax:sec"] {
+                    assert!(!repr.contains(sensitive));
+                }
+
+                borrowed = ClientConfig::with_proxy(borrowed, None);
+                borrowed = ClientConfig::with_user_agent(borrowed, Some("   "));
+                borrowed = ClientConfig::with_api_base_url(borrowed, None);
+                assert_eq!(borrowed.inner.proxy_url, None);
+                assert_eq!(borrowed.inner.user_agent, None);
+                assert_eq!(borrowed.inner.api_base_url, None);
             }
         });
     }

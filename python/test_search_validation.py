@@ -5,15 +5,22 @@ profile, and limit=0 prevents every accepted search from sending a request.
 """
 
 import gc
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import logging
+import threading
 import unittest
 
 from leankedin_park import (
     ClientConfig,
+    HttpApiError,
+    LinkedInAPIError,
     Linkedin,
+    RateLimitedError,
     SearchError,
     SearchPeople,
     SearchPeopleBuilder,
+    SessionExpiredError,
 )
 
 
@@ -121,6 +128,113 @@ class SearchValidationTests(unittest.TestCase):
             gc.collect()
         finally:
             root_logger.setLevel(previous_level)
+
+    def test_session_and_rate_limit_errors_subclass_http_api_error(self):
+        self.assertTrue(issubclass(SessionExpiredError, HttpApiError))
+        self.assertTrue(issubclass(SessionExpiredError, LinkedInAPIError))
+        self.assertTrue(issubclass(RateLimitedError, HttpApiError))
+        self.assertTrue(issubclass(RateLimitedError, LinkedInAPIError))
+
+    def test_client_config_proxy_user_agent_and_base_url_offline(self):
+        config = (
+            ClientConfig.from_cookies("secret_li_at", '"ajax:secret_js"')
+            .without_evasion_delay()
+            .with_proxy("http://alice:secret@127.0.0.1:8080")
+            .with_user_agent("PyCustomUA/1.0")
+            .with_api_base_url("http://127.0.0.1:9999/voyager/api/")
+        )
+        text = repr(config)
+        for sensitive in ("secret", "alice", "secret_li_at", "secret_js"):
+            self.assertNotIn(sensitive, text)
+        # Clearing optional fields with None works fluently in-place.
+        self.assertIs(config.with_proxy(None), config)
+        self.assertIs(config.with_user_agent(None), config)
+        self.assertIs(config.with_api_base_url(None), config)
+
+    def test_mocked_http_headers_session_expired_and_rate_limited(self):
+        received = []
+        mode = {"response": "ok"}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                received.append(
+                    {
+                        "path": self.path,
+                        "user_agent": self.headers.get("User-Agent"),
+                        "csrf_token": self.headers.get("csrf-token"),
+                    }
+                )
+                current = mode["response"]
+                if current == "ok":
+                    payload = json.dumps(
+                        {
+                            "premiumSubscriber": False,
+                            "miniProfile": {
+                                "firstName": "Grace",
+                                "lastName": "Hopper",
+                                "entityUrn": "urn:li:fs_miniProfile:ACoAAA999",
+                                "publicIdentifier": "grace-hopper",
+                            },
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(payload)
+                elif current == "redirect_login":
+                    self.send_response(302)
+                    self.send_header("Location", "/login")
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                elif current == "rate_limit":
+                    self.send_response(429)
+                    self.send_header("Content-Length", "0")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            config = (
+                ClientConfig.from_cookies("li_at_test", '"ajax:pytoken"')
+                .without_evasion_delay()
+                .with_user_agent("PyMockUA/1.0")
+                .with_api_base_url(f"http://127.0.0.1:{port}/voyager/api/")
+            )
+            with Linkedin.with_config(config) as client:
+                profile = client.get_my_profile()
+                self.assertEqual(profile.first_name, "Grace")
+                self.assertEqual(received[-1]["user_agent"], "PyMockUA/1.0")
+                self.assertEqual(received[-1]["csrf_token"], "ajax:pytoken")
+
+                mode["response"] = "redirect_login"
+                before = len(received)
+                with self.assertRaises(SessionExpiredError) as ctx:
+                    client.get_my_profile()
+                self.assertEqual(len(received) - before, 1)
+                self.assertIsInstance(ctx.exception, HttpApiError)
+                self.assertEqual(ctx.exception.status, 302)
+                self.assertEqual(ctx.exception.location, "/login")
+                self.assertTrue(ctx.exception.context)
+
+                mode["response"] = "rate_limit"
+                with self.assertRaises(RateLimitedError) as ctx:
+                    client.get_my_profile()
+                self.assertIsInstance(ctx.exception, HttpApiError)
+                self.assertEqual(ctx.exception.status, 429)
+                self.assertTrue(ctx.exception.context)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 
 if __name__ == "__main__":
