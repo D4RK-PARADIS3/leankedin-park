@@ -30,7 +30,7 @@ class SearchValidationTests(unittest.TestCase):
 
     def test_unknown_keywords_raise_instead_of_silently_changing_the_search(self):
         with self.assertRaisesRegex(TypeError, "limt"):
-            self.client.search_people(limit=0, limt=10)
+            self.client.search_people(limit=0, limt=10)  # pyrefly: ignore[unexpected-keyword]
 
     def test_extra_positional_argument_is_rejected(self):
         with self.assertRaisesRegex(TypeError, "at most one"):
@@ -65,7 +65,7 @@ class SearchValidationTests(unittest.TestCase):
     def test_argument_validation_does_not_depend_on_an_open_session(self):
         self.client.__exit__()
         with self.assertRaisesRegex(TypeError, "limt"):
-            self.client.search_people(limt=10)
+            self.client.search_people(limt=10)  # pyrefly: ignore[unexpected-keyword]
 
     def test_search_error_is_part_of_the_public_exception_hierarchy(self):
         from leankedin_park import LinkedInAPIError
